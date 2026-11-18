@@ -131,14 +131,14 @@ class SourceQuantitation:
             valid &= (x >= -.5) & (x < vw-.5) & (y >= -.5) & (y < vh-.5)
         return x, y, valid
 
-    def measure(self, x1, x2, top, bottom):
+    def measure(self, x1, x2, top, bottom, *, raw=False):
         """Return (width-normalized integral, source-pixel volume).
 
         Background is the line joining original intensities at the two detected
         band edges. Empty rows caused by enlargement are interpolated only for
         background estimation; they contribute no signal/area.
         """
-        if bottom <= top:
+        if bottom < top or (bottom == top and not raw):
             return 0., 0.
         # Sample the entire outline: curved edges need more than four corners.
         xx = np.linspace(x1-.5, x2+.5, max(2, x2-x1+2))
@@ -156,6 +156,7 @@ class SourceQuantitation:
         last = min(h, int(np.ceil(sy[finite].max()))+3)
         n = bottom-top+1
         sums, counts = np.zeros(n), np.zeros(n)
+        raw_sum = 0.
         for start in range(first, last, 64):
             end = min(start+64, last)
             ox, oy = np.meshgrid(np.arange(left, right), np.arange(start, end))
@@ -165,6 +166,7 @@ class SourceQuantitation:
                 continue
             bins = np.clip(np.floor(dy[valid]-top+.5).astype(int), 0, n-1)
             pixels = self.gray[start:end, left:right][valid].astype(float)
+            raw_sum += pixels.sum()
             signal = pixels if self.inverted else 255-pixels
             sums += np.bincount(bins, weights=signal, minlength=n)
             counts += np.bincount(bins, minlength=n)
@@ -178,12 +180,12 @@ class SourceQuantitation:
         # Original transverse length, not the stretched display width.
         tx, ty, _ = self.map(xx, np.full_like(xx, (top+bottom)/2), reverse=True)
         width = float(np.hypot(np.diff(tx), np.diff(ty)).sum())
-        return volume/max(width, 1e-9), volume
+        return volume/max(width, 1e-9), raw_sum if raw else volume
 
-    def apply(self, lanes):
+    def apply(self, lanes, *, raw=False):
         for lane in lanes:
             if lane.peak_bounds is None:
                 continue
-            values = [self.measure(lane.x1, lane.x2, int(t), int(b)) for t, b in lane.peak_bounds]
+            values = [self.measure(lane.x1, lane.x2, int(t), int(b), raw=raw) for t, b in lane.peak_bounds]
             lane.peak_area = np.array([v[0] for v in values])
             lane.peak_volume = np.array([v[1] for v in values])

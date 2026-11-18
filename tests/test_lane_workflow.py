@@ -73,7 +73,7 @@ class LaneWorkflowTest(unittest.TestCase):
         self.win.lane_table.cellWidget(0, 1).activated[int].emit(1)
         after = [(lane.x1, lane.x2) for lane in self.win.lanes]
         self.assertLess(after[0][1] - after[0][0], before[0][1] - before[0][0])
-        self.assertEqual({b-a+1 for a, b in after}, {32})
+        self.assertEqual([b-a+1 for a, b in after], [32, 40])
         self.assertTrue(all(abs((a+b)-(c+d)) <= 1 for (a,b),(c,d) in zip(before, after)))
         self.assertEqual(self.win.lanes[1].name, 'Sample')
         self.assertTrue(all(lane.peaks is None for lane in self.win.lanes))

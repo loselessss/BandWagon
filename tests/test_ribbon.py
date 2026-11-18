@@ -18,6 +18,30 @@ from bandwagon.i18n import tr
 
 
 class RibbonTest(unittest.TestCase):
+    def test_western_lab_default_and_new_window(self):
+        import tempfile
+        from pathlib import Path
+        from PyQt5.QtCore import QSettings
+        with tempfile.TemporaryDirectory() as folder:
+            prefs = QSettings(str(Path(folder)/'settings.ini'), QSettings.IniFormat)
+            with patch('bandwagon.app.QSettings', return_value=prefs):
+                first = Analyzer()
+                try:
+                    self.assertTrue(first.ribbon_strips[0].buttons['western'].isHidden())
+                    self.assertFalse(first.m_western.menuAction().isVisible())
+                    first.western_lab_action.trigger()
+                    second = Analyzer()
+                    try:
+                        self.assertTrue(second.western_lab_action.isChecked())
+                        self.assertFalse(second.ribbon_strips[0].buttons['western'].isHidden())
+                        second.western_lab_action.trigger()
+                        self.assertTrue(first.ribbon_strips[0].buttons['western'].isHidden())
+                        self.assertFalse(first.western_lab_action.isChecked())
+                    finally:
+                        second.close()
+                finally:
+                    first.close()
+
     def test_ribbon_and_result_tooltips_explain_actions_in_both_languages(self):
         from bandwagon import i18n
         for language in ('ko', 'en'):
@@ -335,7 +359,8 @@ class RibbonTest(unittest.TestCase):
             win._select_ribbon_tool('marker')
             self.assertTrue(win.sp_prom.isVisible())
             self.assertEqual(win.sp_prom.value(), 80)
-            self.assertFalse(win.lane_table.isVisible())
+            self.assertTrue(win.lane_table.isVisible())
+            self.assertTrue(win.lane_table.isColumnHidden(1))
         finally:
             win._saved_snapshot = win._project_state_snapshot()
             win.close()

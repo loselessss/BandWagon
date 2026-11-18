@@ -1,6 +1,7 @@
 # 릴리스 구조와 절차
 
-검증이 끝난 최종 릴리스 대상 브랜치에서 버전과 패치노트를 확정하고
+새 브랜치는 만들지 않습니다. 일반 작업은 `main`에서 하고, 검증이 끝난
+최종 릴리스 대상 커밋은 분리된 HEAD에서 버전과 패치노트를 확정합니다.
 `vX.Y.Z` 태그를 푸시하면 `.github/workflows/release.yml`이 자동으로 릴리스를 만듭니다.
 일반 구현·커밋·푸시에서는 마지막 배포 버전을 유지합니다. 미배포 변경은 모아 두고
 게시 성공과 첨부 파일을 확인한 뒤에만 최종 버전 커밋을 `main`에 반영합니다.
@@ -21,10 +22,10 @@ Windows 빌드는 CPython 3.14.6과 `requirements-build.lock`의 고정된 의�
 - 대응 포터블 패키지: `BandWagon_Portable_<버전>.zip`
 - 포터블 최신 버전 별칭: `BandWagon_Portable_latest.zip`
 - 같은 태그의 소스와 `DEPENDENCIES_BUILD.md`를 함께 담은 ZIP: `BandWagon_Source_<버전>.zip`
-- 예약된 스토어 ID로 만든 제출용 MSIX: `BandWagon_<버전>_x64_unsigned.msix`
 
-MSIX는 Partner Center 업로드용이며 일반 설치용 서명 파일이 아닙니다.
-스토어 ID·이름과 준비 절차는 [MSIX 배포 안내](docs/MSIX.md)를 따릅니다.
+MSIX는 GitHub 릴리스나 Actions artifact에 올리지 않고 로컬에서만 생성합니다.
+로컬 `Output/BandWagon_<버전>_x64_unsigned.msix`는 Partner Center 제출용이며
+일반 설치용 서명 파일이 아닙니다. 준비 절차는 [MSIX 배포 안내](docs/MSIX.md)를 따릅니다.
 
 설치 파일과 대응 소스는 별도 릴리스가 아니라 같은 버전 릴리스 페이지의
 Assets에서 받을 수 있습니다. 버전별 소스 링크를 문서에 넣을 때는 다음처럼

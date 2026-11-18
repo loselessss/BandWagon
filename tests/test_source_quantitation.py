@@ -17,6 +17,13 @@ from bandwagon.recovery import RecoveryWriter
 
 
 class SourceQuantitationTest(unittest.TestCase):
+    def test_raw_int_den_matches_inclusive_roi_even_after_display_inversion(self):
+        gray = np.arange(48, dtype=np.uint8).reshape(6, 8)
+        for ops in ([], [('invert_colors', {})]):
+            context = SourceQuantitation(gray, ops)
+            for top, bottom in ((1, 3), (2, 2)):
+                self.assertEqual(context.measure(2, 5, top, bottom, raw=True)[1],
+                                 gray[top:bottom+1, 2:6].sum())
     def setUp(self):
         self.gray = np.full((100, 100), 245, np.uint8)
         self.gray[5:16, 45:55] = 145

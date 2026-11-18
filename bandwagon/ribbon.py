@@ -72,7 +72,7 @@ class RibbonMixin:
                 + [action('invert','tool_invert','color',self._invert_ribbon_colors)]),
             ('workflow_lanes', [setting(k, 'tool_lane_adjust' if k == 'manual_lanes' else 'tool_'+k, sym) for k,sym in (
                 ('manual_lanes','lanes'),('lane_list','memo'),('range','crop'))]),
-            ('workflow_marker', [setting('marker','tool_marker','marker')]),
+            ('workflow_marker', [setting('marker','workflow_marker','analysis')]),
             ('workflow_results', [setting('results','tool_results','analysis'),
                 setting('quant','tab_std','quant'),
                 action('copy','toolbar_copy_result','copy',self.copy_image),
@@ -122,6 +122,26 @@ class RibbonMixin:
         for menu in (self.m_western, self.m_edit): self.m_file.addMenu(menu)
         self.ribbon.setCornerWidget(quick, Qt.TopLeftCorner)
         self.options_menu = QMenu(tr('workflow_options'), self)
+        labs = self.options_menu.addMenu(tr('experimental_features'))
+        self.western_lab_action = labs.addAction(tr('menu_western'))
+        self.western_lab_action.setCheckable(True)
+        enabled = self._layout_settings.value('labs/western', False, type=bool)
+        self.western_lab_action.setChecked(enabled)
+        def show_western(active):
+            western.setVisible(active)
+            self.m_western.menuAction().setVisible(active)
+        show_western(enabled)
+        def toggle_western(active):
+            self._layout_settings.setValue('labs/western', active)
+            self._layout_settings.sync()
+            from PyQt5.QtWidgets import QApplication
+            for window in QApplication.topLevelWidgets():
+                action = getattr(window, 'western_lab_action', None)
+                if action is not None:
+                    action.blockSignals(True); action.setChecked(active); action.blockSignals(False)
+                    window.ribbon_strips[0].buttons['western'].setVisible(active)
+                    window.m_western.menuAction().setVisible(active)
+        self.western_lab_action.toggled.connect(toggle_western)
         self.marker_presets_action = self.options_menu.addAction(icon('marker'), tr('tool_marker_presets'))
         self.marker_presets_action.setToolTip(tr('marker_preset_btn_tip'))
         self.marker_presets_action.triggered.connect(self._open_marker_presets)

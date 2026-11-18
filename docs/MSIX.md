@@ -22,8 +22,9 @@ python scripts/build_windows.py
 `--store`는 위 값으로 패키지·시작 메뉴 표시 이름을 설정하고,
 서명 인증서 환경 변수가 있더라도 로컬 서명을 하지 않습니다.
 앱 내부 제목·EXE 설치본·포터블 이름은 BandWagon으로 유지합니다.
-버전 `2.10.0`의 패키지는 `2.10.0.0`, 파일은
-`Output/BandWagon_2.10.0_x64_unsigned.msix`입니다.
+버전 `2.12.0`의 패키지는 `2.12.0.0`, 파일은
+`Output/BandWagon_2.12.0_x64_unsigned.msix`입니다.
+MSIX는 로컬에만 생성하며 GitHub 릴리스 Assets나 Actions artifact에 업로드하지 않습니다.
 Store는 제출 과정에서 서명하므로 Partner Center에는 이 서명 전 파일을 올립니다.
 일반 PC에 직접 설치할 배포 파일로 취급하지 않습니다.
 
@@ -82,23 +83,20 @@ RFC 3161 타임스탬프 서버를 사용할 경우 `MSIX_TIMESTAMP_URL` 또는
 인증서는 빌드 PC 및 테스트 PC에 별도로 신뢰 등록해야 합니다. 빌드 스크립트는
 인증서를 만들거나 신뢰 저장소를 변경하지 않습니다. Store 배포는 Store가 서명합니다.
 
-## GitHub Actions
+## 로컬 생성 전용
 
-Actions의 **MSIX package → Run workflow**로 릴리스 없이 패키지를 만들어
-`BandWagon-MSIX` artifact에서 받을 수 있습니다. 태그 릴리스 자동화에도
-같은 `--store` 패키징 단계가 포함됩니다. 둘 다 예약된 ID의 서명 전 제출용 파일입니다.
+태그 릴리스는 EXE 설치본·포터블·소스 ZIP만 게시합니다. MSIX 전용 Actions
+워크플로는 사용하지 않습니다. 위 명령을 로컬 Windows에서 실행해 `Output`에
+생성한 뒤, 필요한 파일만 사용자가 직접 Partner Center에 제출합니다.
 
-직접 배포용으로 `--store` 없이 서명할 때만 다음 설정을 사용합니다.
+정식 포터블 ZIP을 풀어 동일한 배포 앱으로 패키징할 수도 있습니다.
 
-- Secrets `MSIX_PFX_BASE64`: PFX 파일의 Base64(줄바꿈 없는 값)
-- Secrets `MSIX_PFX_PASSWORD`: PFX 암호
-- Variables `MSIX_PUBLISHER`: 인증서 Subject와 일치하는 Publisher
-- 선택 Variables `MSIX_IDENTITY`, `MSIX_TIMESTAMP_URL`
+```powershell
+.venv\Scripts\python.exe scripts/build_msix.py --store --payload "<포터블을 푼 경로>\BandWagon"
+```
 
-현재 스토어 워크플로에서는 이 인증서 설정을 사용하지 않습니다.
-직접 배포용 빌드에서 인증서가 없으면 이름에 `_unsigned`가 포함된 준비용 패키지가 생성됩니다.
-개인키는 일시적인 빌드 폴더에만 풀고 작업 후 제거합니다. 서명 오류가 발생하면
-서명되지 않은 파일을 정상 배포용 이름으로 내보내지 않습니다.
+이 경우 포터블 버전과 현재 체크아웃한 소스의 `APP_VERSION`이 일치하는지 확인하세요.
+스토어 제출용 파일은 로컬 인증서로 서명하지 않습니다.
 
 ## 앱 업데이트
 

@@ -1259,7 +1259,7 @@ class StdCurveView(QWidget):
         qp.setPen(QColor(LIME)); qp.setFont(QFont("DejaVu Sans Mono", 9, QFont.Bold))
         qp.drawText(QRectF(pad, 6, w, 16), Qt.AlignRight, f"R\u00b2 = {self._r2:.4f}")
         qp.setPen(QColor(MUTE)); qp.setFont(QFont("DejaVu Sans", 8))
-        qp.drawText(QRectF(pad, pad + h + 4, w, 14), Qt.AlignCenter, "Band volume")
+        qp.drawText(QRectF(pad, pad + h + 4, w, 14), Qt.AlignCenter, getattr(self, 'metric_label', ''))
 
 
 # ═══════════════════════════════════════════════════════════════════

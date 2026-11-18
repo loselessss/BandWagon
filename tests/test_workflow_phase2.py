@@ -37,6 +37,9 @@ class WorkflowPhase2Test(unittest.TestCase):
         self.win.lanes = [Lane(i, x, x + 49) for i, x in enumerate((10, 90, 170))]
         self.win._commit_lanes()
         self.assertTrue(self.win.run_analysis())
+        for row in range(3):
+            self.win.quant_lane_combo.setCurrentIndex(row)
+            self.win._choose_quant_band(1)
 
     def tearDown(self):
         self.win._cancel_crop(); self.win._clear_corners()
@@ -56,7 +59,8 @@ class WorkflowPhase2Test(unittest.TestCase):
 
     def assign_bsa(self, index, amount):
         self.win.quant_lane_combo.setCurrentIndex(index)
-        self.win.quant_amount.setValue(amount)
+        self.win.bsa_concentration.setValue(amount)
+        self.win.bsa_load.setValue(1)
         self.win.quant_apply.click()
 
     def test_quant_assign_remove_undo_and_redo_recalculate_without_detection(self):
@@ -96,6 +100,10 @@ class WorkflowPhase2Test(unittest.TestCase):
         self.assertEqual(self.win._active_tool, 'results')
 
     def test_identical_standard_volumes_or_amounts_do_not_raise_or_keep_old_fit(self):
+        self.assertEqual(self.win.quant_method.currentData(), 'peak_area')
+        self.assertEqual(self.win._selected_volume(self.win.lanes[0]), self.win.lanes[0].peak_area[0])
+        self.win.quant_method.setCurrentIndex(1)
+        self.assertEqual(self.win._selected_volume(self.win.lanes[0]), self.win.lanes[0].peak_volume[0])
         self.assign_bsa(0, 2); self.assign_bsa(1, 1)
         self.assertIsNotNone(self.win.std_view._xy)
         self.win.lanes[1].peak_volume = self.win.lanes[0].peak_volume.copy()
@@ -168,6 +176,7 @@ class WorkflowPhase2Test(unittest.TestCase):
         self.assertFalse(self.win.gel.corners)
 
     def test_project_resumes_quant_selection_and_preserves_values_and_export_pixels(self):
+        self.win.quant_method.setCurrentIndex(1)
         self.win.lanes[2].kind = 'marker'; self.win.lanes[2].marker_mw = [100, 50, 25]
         self.win._commit_lanes()
         self.win._select_ribbon_tool('quant')
@@ -177,7 +186,9 @@ class WorkflowPhase2Test(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = str(Path(folder) / 'resume.bandwagon')
             self.assertTrue(self.win._write_project_file(path))
+            self.win.quant_method.setCurrentIndex(0)
             self.assertTrue(self.win.open_project(path))
+        self.assertEqual(self.win.quant_method.currentData(), 'raw')
         self.assertEqual(self.win._active_tool, 'quant')
         self.assertEqual(self.win.quant_lane_combo.currentIndex(), 1)
         self.assertIs(self.win.gel.selected_lane, self.win.lanes[1])

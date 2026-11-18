@@ -108,18 +108,6 @@ jobs:
           .venv-build\Scripts\python.exe -m unittest discover -s tests -v
           if ($LASTEXITCODE -ne 0) { throw 'Release regression tests failed.' }
 
-      - name: Package Store MSIX (Microsoft signs after submission)
-        shell: pwsh
-        env:
-          MSIX_PFX_BASE64: ${{ secrets.MSIX_PFX_BASE64 }}
-          MSIX_PFX_PASSWORD: ${{ secrets.MSIX_PFX_PASSWORD }}
-          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER || 'CN=BandWagon' }}
-          MSIX_IDENTITY: ${{ vars.MSIX_IDENTITY || 'loselessss.BandWagon' }}
-          MSIX_TIMESTAMP_URL: ${{ vars.MSIX_TIMESTAMP_URL }}
-        run: |
-          .venv-build\Scripts\python.exe scripts/build_msix.py --store
-          if ($LASTEXITCODE -ne 0) { throw 'MSIX packaging/signing failed.' }
-
       - name: Package versioned and latest assets
         shell: pwsh
         env:
@@ -135,7 +123,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-windows-assets
-          path: Output/
+          path: |
+            Output/BandWagon_Setup_${{ needs['prepare-source'].outputs.version }}.exe
+            Output/BandWagon_Setup_latest.exe
+            Output/BandWagon_Portable_${{ needs['prepare-source'].outputs.version }}.zip
+            Output/BandWagon_Portable_latest.zip
           if-no-files-found: error
           retention-days: 7
 
@@ -177,8 +169,10 @@ jobs:
           for asset in "${required[@]}"; do
             test -s "release-assets/$asset" || { echo "Missing asset: $asset" >&2; exit 1; }
           done
-          test -s "release-assets/BandWagon_${VERSION}_x64.msix" || \
-            test -s "release-assets/BandWagon_${VERSION}_x64_unsigned.msix"
+          if compgen -G 'release-assets/*.msix' > /dev/null; then
+            echo 'MSIX packages are local-only, not public release assets.' >&2
+            exit 1
+          fi
           unzip -tq "release-assets/BandWagon_Source_${VERSION}.zip"
           unzip -p "release-assets/BandWagon_Source_${VERSION}.zip" \
             "BandWagon-${VERSION}/DEPENDENCIES_BUILD.md" | grep -q "$VERSION"

@@ -323,6 +323,7 @@ class FileIOMixin:
             "analysis_params": {
                 "prominence": self.sp_prom.value(),
                 "lane_sensitivity": self.sp_lane_sensitivity.value(),
+                "quant_method": self.quant_method.currentData(),
                 "lane_xrange": self._lane_xrange(),
                 "distance": self.sp_dist.value(),
                 "band_threshold": self.sl_band_thresh.value(),
@@ -482,6 +483,7 @@ class FileIOMixin:
             "analysis_params": {
                 "prominence": self.sp_prom.value(),
                 "lane_sensitivity": self.sp_lane_sensitivity.value(),
+                "quant_method": self.quant_method.currentData(),
                 "lane_xrange": self._lane_xrange(),
                 "distance": self.sp_dist.value(),
                 "band_threshold": self.sl_band_thresh.value(),
@@ -712,6 +714,7 @@ class FileIOMixin:
                 "analysis_params": {
                     "prominence": ap.get("prominence", 90),
                     "lane_sensitivity": ap.get('lane_sensitivity', 50),
+                    "quant_method": ap.get('quant_method', 'peak_area'),
                     "lane_xrange": ap.get('lane_xrange'),
                     "distance": ap.get("distance", 6),
                     "band_threshold": ap.get("band_threshold", 40),
@@ -802,7 +805,7 @@ class FileIOMixin:
         H = self._gray_orig.shape[0] if self._gray_orig is not None else 1
         with open(path, "w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f)
-            w.writerow(["Lane", "Type", "Band", "Y(px)", "Rf", "MW(kDa)", "Intensity", "Volume"])
+            w.writerow(["Lane", "Type", "Band", "Y(px)", "Rf", "MW(kDa)", "Intensity", "RawIntDen"])
             for lane in self.lanes:
                 if lane.peaks is None: continue
                 kind = {"sample": "Sample", "marker": "Marker", "bsa": "BSA"}[lane.kind]

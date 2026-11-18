@@ -98,6 +98,9 @@ class Lane:
         self.kind = "sample"
         self.marker_mw = []
         self.bsa_amount = 0.0
+        self.bsa_concentration = None
+        self.bsa_load = None
+        self.quant_peak_y = None
         self.profile = None
         self.peaks = None
         self.peak_area = None       # 밴드별 면적(강도 적분)
@@ -132,6 +135,8 @@ class Lane:
             "idx": self.idx, "x1": self.x1, "x2": self.x2,
             "name": self.name, "kind": self.kind,
             "marker_mw": list(self.marker_mw), "bsa_amount": self.bsa_amount,
+            "bsa_concentration": self.bsa_concentration, "bsa_load": self.bsa_load,
+            "quant_peak_y": self.quant_peak_y,
         }
 
     @classmethod
@@ -141,6 +146,8 @@ class Lane:
         lane.kind = d.get("kind", "sample")
         lane.marker_mw = list(d.get("marker_mw", []))
         lane.bsa_amount = float(d.get("bsa_amount", 0.0))
+        for key in ('bsa_concentration', 'bsa_load', 'quant_peak_y'):
+            setattr(lane, key, d.get(key))
         return lane
 
     def analyze(self, gray_orig, prominence, distance, threshold_pct=40,

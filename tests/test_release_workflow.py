@@ -14,7 +14,7 @@ class ReleaseWorkflowStructureTests(unittest.TestCase):
         changelog = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8')
         self.assertIn(f'#define MyAppVersion "{APP_VERSION}"', installer)
         self.assertTrue(changelog.startswith(f'# BandWagon v{APP_VERSION} 패치노트\n({RELEASE_DATE})'))
-        self.assertIn('scripts/build_msix.py --store', self.workflow)
+        self.assertNotIn('scripts/build_msix.py', self.workflow)
         self.assertIn('Release regression tests failed.', self.workflow)
 
     @classmethod
@@ -61,6 +61,16 @@ class ReleaseWorkflowStructureTests(unittest.TestCase):
         self.assertIn("releases/tag/vX.Y.Z", self.process)
         self.assertIn("vX.Y.Z-source", self.process)
         self.assertIn("v2.3.0 및 그 이전 릴리스", self.process)
+
+    def test_msix_is_local_only_and_never_uploaded_by_actions(self):
+        self.assertFalse((ROOT / '.github/workflows/msix.yml').exists())
+        self.assertNotIn('path: Output/\n', self.workflow)
+        self.assertIn("compgen -G 'release-assets/*.msix'", self.workflow)
+        self.assertIn('MSIX packages are local-only', self.workflow)
+        for workflow in (ROOT / '.github/workflows').glob('*.yml'):
+            text = workflow.read_text(encoding='utf-8')
+            self.assertNotIn('path: Output/*.msix', text)
+            self.assertNotIn('name: BandWagon-MSIX', text)
 
 
 if __name__ == "__main__":

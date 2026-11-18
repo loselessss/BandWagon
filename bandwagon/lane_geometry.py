@@ -6,8 +6,10 @@ import numpy as np
 def signal_lane_spans(signal, partitions, marker_index=None):
     """Fit analysis windows inside search partitions, allowing unused margins.
 
-    The marker's measured signal width is preferred, not its partition width.
-    Without a reliable marker, use the median measured lane width. Flat or
+    The marker's measured signal width is a prior, not a forced common width.
+    Reliable broader support can expand it by at most 25%. A narrow band alone
+    is not evidence that the whole lane should shrink. Without a reliable
+    marker, use the median measured lane width as the prior. Flat or
     ambiguous evidence leaves the partition unchanged rather than inventing a
     narrow band. Search partitions are disjoint, so fitted windows cannot overlap.
     """
@@ -48,12 +50,18 @@ def signal_lane_spans(signal, partitions, marker_index=None):
         return list(partitions)
     # A small shoulder allowance avoids truncating the threshold crossing.
     target += max(2, int(round(target * .08)))
-    target = min(target, min(b - a + 1 for a, b in partitions))
     result = []
     for (left, right), support in zip(partitions, supports):
+        width = target
+        if support is not None and support[2]:
+            measured = support[1] - support[0] + 1
+            measured += max(2, int(round(measured * .08)))
+            width = int(round(np.clip((target + measured) / 2, target, target * 1.25)))
+        # A narrow partition constrains only its own lane, not every lane.
+        width = min(width, right - left + 1)
         centre = (left + right) / 2 if support is None else (support[0] + support[1]) / 2
-        start = max(left, min(right - target + 1, int(round(centre - (target - 1) / 2))))
-        result.append((start, start + target - 1))
+        start = max(left, min(right - width + 1, int(round(centre - (width - 1) / 2))))
+        result.append((start, start + width - 1))
     return result if valid_lane_spans(result, len(signal), count=len(partitions)) else None
 
 

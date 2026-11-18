@@ -14,7 +14,8 @@ class MarkerWidthTest(unittest.TestCase):
         self.assertTrue(valid_lane_spans(spans, 400, count=4))
         self.assertGreater(spans[0][0], 20)
         self.assertLess(spans[-1][1], 399)
-        self.assertEqual(len({b-a+1 for a, b in spans}), 1)
+        self.assertGreater(spans[1][1]-spans[1][0], spans[0][1]-spans[0][0])
+        self.assertLessEqual(max(b-a+1 for a,b in spans), 40)
         self.assertLessEqual(spans[0][1]-spans[0][0]+1, 34)
         self.assertLessEqual(spans[0][0], 30)
         self.assertGreaterEqual(spans[0][1], 59)
@@ -25,7 +26,8 @@ class MarkerWidthTest(unittest.TestCase):
         parts = [(0, 99), (100, 199), (200, 299)]
         for marker in (1, 2):
             spans = signal_lane_spans(signal, parts, marker)
-            self.assertEqual({b-a+1 for a, b in spans}, {32})
+            self.assertEqual(spans[marker][1]-spans[marker][0]+1, 32)
+            self.assertEqual(spans[0][1]-spans[0][0]+1, 40)
 
     def test_dark_image_border_does_not_replace_marker_signal(self):
         signal = np.zeros(200)
@@ -52,7 +54,7 @@ class MarkerWidthTest(unittest.TestCase):
         self.assertGreater(spans[0][0], 15)
         self.assertLess(spans[-1][1], 319)
         self.assertTrue(valid_lane_spans(spans, 320, count=4))
-        self.assertEqual(len({b-a+1 for a, b in spans}), 1)
+        self.assertGreater(len({b-a+1 for a, b in spans}), 1)
         self.assertTrue(25 <= spans[0][1]-spans[0][0]+1 <= 45)
 
     def test_missing_lane_keeps_count_and_common_width(self):
@@ -60,4 +62,23 @@ class MarkerWidthTest(unittest.TestCase):
         spans = signal_lane_spans(signal, [(0, 99), (100, 199), (200, 299)], 0)
         self.assertEqual(len(spans), 3)
         self.assertEqual({b-a+1 for a, b in spans}, {32})
+        self.assertTrue(valid_lane_spans(spans, 300))
+
+    def test_one_narrow_partition_does_not_shrink_all_lanes(self):
+        signal = np.zeros(240)
+        signal[20:60] = 1; signal[110:150] = 1
+        spans = signal_lane_spans(signal, [(0,99),(100,199),(200,239)], 0)
+        self.assertEqual([b-a+1 for a,b in spans], [43,43,40])
+        self.assertTrue(valid_lane_spans(spans, 240))
+
+    def test_narrow_sample_band_does_not_shrink_lane_below_marker_prior(self):
+        signal = np.zeros(300)
+        signal[30:70] = 1
+        signal[140:150] = 1
+        signal[220:280] = 1
+        spans = signal_lane_spans(signal, [(0, 99), (100, 199), (200, 299)], 0)
+        widths = [b-a+1 for a, b in spans]
+        self.assertEqual(widths[:2], [43, 43])
+        self.assertGreater(widths[2], 43)
+        self.assertLessEqual(widths[2], round(43 * 1.25))
         self.assertTrue(valid_lane_spans(spans, 300))
