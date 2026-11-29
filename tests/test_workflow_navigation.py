@@ -56,6 +56,30 @@ class WorkflowNavigationTest(unittest.TestCase):
         self.enterContext(patch.object(self.win, '_box', return_value=ChoiceBox()))
         return clicked
 
+    def test_result_lane_roundtrip_only_detects_after_edit(self):
+        w = self.win
+        w._select_ribbon_tool('manual_lanes'); w._auto_lanes()
+        self.assertTrue(w.run_analysis())
+        w._select_ribbon_tool('results')
+        w.result_table.setCurrentCell(w.result_table.rowCount() - 1, 0)
+        lane = w.gel.selected_lane
+        self.assertIs(lane, w.lanes[-1])
+        w.gel.set_zoom(2); w.gel._pan_x = 9; w.gel._pan_y = 4
+        with patch.object(w, 'run_analysis', wraps=w.run_analysis) as detect:
+            for changed in (False, True):
+                w.edit_result_lane.click()
+                self.assertEqual(w._active_tool, 'manual_lanes')
+                self.assertIs(w.gel.selected_lane, lane)
+                if changed:
+                    lane.x2 -= 2; w._on_lane_edge_changed()
+                    # Undo history reconstructs Lane instances on commit.
+                    lane = w.lanes[-1]
+                w.workflow_next.click()
+                self.assertEqual(w._active_tool, 'results')
+                self.assertIs(w.gel.selected_lane, lane)
+                self.assertEqual((w.gel._zoom, w.gel._pan_x, w.gel._pan_y), (2, 9, 4))
+                self.assertEqual(detect.call_count, int(changed))
+
     def test_four_steps_connect_detection_marker_results_and_copy(self):
         self.assertEqual(self.win.ribbon.currentIndex(), 0)
         self.win.workflow_next.click()
@@ -87,7 +111,7 @@ class WorkflowNavigationTest(unittest.TestCase):
         self.assertFalse(self.win.btn_marker_review.isVisible())
         self.win.sp_prom.setValue(85)
         self.assertFalse(self.win.workflow_next.isEnabled())
-        self.assertEqual(self.win.workflow_hint.text(), tr('workflow_stale_hint'))
+        self.assertEqual(self.win.workflow_hint.text(), tr('workflow_redetect_here'))
         self.win.btn_detect_bands.click()
         self.assertTrue(self.win.workflow_next.isEnabled())
         self.assertEqual(self.win.ribbon.currentIndex(), 2)

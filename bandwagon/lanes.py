@@ -645,6 +645,10 @@ class LanesMixin:
         self.result_table.cellClicked.connect(self._on_result_cell_clicked)
         self.result_table.currentCellChanged.connect(lambda row, col, *_: self._on_result_cell_clicked(row, col))
         v.addWidget(self.result_table, 1)
+        self.edit_result_lane = QPushButton(tr('edit_result_lane'))
+        self.edit_result_lane.setStyleSheet(self._btn_css())
+        self.edit_result_lane.clicked.connect(self._edit_lane_from_results)
+        v.addWidget(self.edit_result_lane)
         # The table already scrolls vertically. Avoid a second scroll area
         # hiding columns instead of giving the result pane its minimum width.
         self.tabs.addTab(page, tr("tab_analysis"))
@@ -673,11 +677,11 @@ class LanesMixin:
         for spin, label in ((self.bsa_concentration, 'BSA (mg/mL)'), (self.bsa_load, 'V (µL)')):
             spin.setDecimals(4); spin.setRange(0, 10000); spin.setValue(1)
             form.addRow(label, spin)
-            spin.valueChanged.connect(lambda _: self.quant_amount.setValue(self.bsa_concentration.value() * self.bsa_load.value()))
+            spin.valueChanged.connect(self._refresh_bsa_amount)
         v.addLayout(form)
         row = QHBoxLayout()
         self.quant_amount = QDoubleSpinBox(); self.quant_amount.setRange(0, 100000000)
-        self.quant_amount.setDecimals(6); self.quant_amount.setValue(1)
+        self.quant_amount.setDecimals(8); self.quant_amount.setValue(1)
         self.quant_amount.setReadOnly(True)
         self.quant_amount.setSuffix(' μg'); self.quant_amount.setStyleSheet(self._spin_css())
         self.quant_amount.setToolTip(tr('quant_amount_tip')); row.addWidget(self.quant_amount, 1)
@@ -718,7 +722,6 @@ class LanesMixin:
         self._sync_band_choice(lane)
         if lane is not None and (changed or selection_changed):
             self._load_bsa_inputs(lane)
-            self.quant_amount.setValue(lane.bsa_amount if lane.kind == 'bsa' else 1)
         self.quant_lane_combo.setEnabled(bool(self.lanes))
         self.quant_amount.setEnabled(lane is not None and lane.kind != 'marker')
         self.quant_apply.setEnabled(lane is not None and lane.kind != 'marker')
@@ -728,6 +731,10 @@ class LanesMixin:
         for spin, value in ((self.bsa_concentration, lane.bsa_concentration), (self.bsa_load, lane.bsa_load)):
             default = lane.bsa_amount if spin is self.bsa_concentration and lane.kind == 'bsa' else 1
             spin.blockSignals(True); spin.setValue(default if value is None else value); spin.blockSignals(False)
+        self._refresh_bsa_amount()
+
+    def _refresh_bsa_amount(self):
+        self.quant_amount.setValue(self.bsa_concentration.value() * self.bsa_load.value())
 
     def _sync_band_choice(self, lane):
         self.quant_band.clear()
@@ -746,7 +753,7 @@ class LanesMixin:
 
     def _selected_volume(self, lane):
         values = lane.peak_volume if self.quant_method.currentData() == 'raw' else lane.peak_area
-        if values is None: return None
+        if lane.peaks is None or values is None or len(values) != len(lane.peaks): return None
         if lane.quant_peak_y is None:
             return float(values[0]) if len(values)==1 else None
         if lane.peaks is None: return None
@@ -756,10 +763,8 @@ class LanesMixin:
     def _on_quant_lane_changed(self, index):
         if 0 <= index < len(self.lanes):
             self._on_gel_lane_selected(self.lanes[index])
-            amount = self.lanes[index].bsa_amount
             self._load_bsa_inputs(self.lanes[index])
             self._sync_band_choice(self.lanes[index])
-            self.quant_amount.setValue(amount if self.lanes[index].kind == 'bsa' else 1)
             self.gel.update()
 
     def _set_quant_standard(self, enabled):
@@ -771,7 +776,7 @@ class LanesMixin:
         if enabled:
             lane.bsa_concentration = self.bsa_concentration.value()
             lane.bsa_load = self.bsa_load.value()
-            lane.bsa_amount = lane.bsa_concentration * lane.bsa_load
+            lane.bsa_amount = self.quant_amount.value()
         self._commit_lanes()
         self._on_gel_lane_selected(self.lanes[index])
 
@@ -875,6 +880,7 @@ class LanesMixin:
     def _on_lane_edge_changed(self):
         """레인 경계를 드래그해 폭을 조정하거나, 레인 라벨을 드래그해 위치를
         옮긴 뒤 호출. 레인 구성이 바뀌었으므로 기존 밴드 분석 결과는 무효화한다."""
+        selected = self.gel.selected_lane
         self._mark_analysis_stale()
         for lane in self.lanes:
             lane.peaks = None
@@ -887,6 +893,9 @@ class LanesMixin:
         self.profile.set_lanes([])
         self.result_table.setRowCount(0)
         self._rebuild_lane_table()
+        if selected in self.lanes:
+            self._on_gel_lane_selected(selected)
+            self.gel.selected_lane = selected
         self.status.showMessage(tr("status_lane_changed_reanalyze"))
         self._commit_lanes()
 
@@ -1336,6 +1345,7 @@ class LanesMixin:
     def _mark_analysis_stale(self):
         if self.lanes:
             self._analysis_stale = True
+            self.status.showMessage(tr('analysis_stale'))
             self._compute_std()
             self._update_analysis_notice()
             self._on_marker_lane_changed(self.marker_lane_combo.currentIndex(), refreshing=True)
@@ -1627,30 +1637,46 @@ class LanesMixin:
         if getattr(self, '_analysis_stale', False):
             self.std_view.clear(); self.std_label.setText(tr('workflow_stale_hint'))
             return
-        bsa = [l for l in self.lanes if l.kind == "bsa" and l.peak_volume is not None and len(l.peak_volume) > 0]
+        bsa = [lane for lane in self.lanes if lane.kind == "bsa"]
+        vols = [self._selected_volume(lane) for lane in bsa]
+        missing = [lane.name for lane, value in zip(bsa, vols) if value is None]
+        if missing:
+            self.std_view.clear()
+            self.std_label.setText(tr('quant_missing_standard', lanes=', '.join(missing)))
+            return
         if len(bsa) < 2:
             self.std_view.clear()
             self.std_label.setText(tr("std_need_more_lanes"))
             return
         amounts = [l.bsa_amount for l in bsa]
-        vols = [self._selected_volume(l) for l in bsa]
-        if any(v is None for v in vols):
-            self.std_view.clear(); self.std_label.setText(tr('quant_pick_band'))
-            return
         if (not np.all(np.isfinite(vols)) or not np.all(np.isfinite(amounts))
                 or min(amounts) < 0 or np.ptp(vols) <= 0 or np.ptp(amounts) <= 0):
             self.std_view.clear(); self.std_label.setText(tr('quant_invalid_standards'))
             return
         from scipy.stats import linregress
-        slope, icept, r, _, _ = linregress(vols, amounts)
+        # Fit measured signal against known loaded mass, then invert for samples.
+        response, baseline, r, _, _ = linregress(amounts, vols)
+        # RawIntDen sums native brightness; darker bands may have less signal.
+        if not np.isfinite(response) or response == 0 or (response < 0 and self.quant_method.currentData() != 'raw'):
+            self.std_view.clear(); self.std_label.setText(tr('quant_nonpositive'))
+            return
+        slope, icept = 1 / response, -baseline / response
         r2 = r ** 2
         self.std_view.set_fit(vols, amounts, slope, icept, r2)
         est_lines = []
         for lane in self.lanes:
             if lane.kind != "sample" or lane.peak_volume is None: continue
             tot = self._selected_volume(lane)
-            if tot is None: continue
+            if tot is None or not np.isfinite(tot):
+                est_lines.append(f"{lane.name}: " + tr('quant_pick_band'))
+                continue
+            if not min(vols) <= tot <= max(vols):
+                est_lines.append(f"{lane.name}: " + tr('quant_outside'))
+                continue
             est = slope * tot + icept
+            if not min(amounts) - 1e-10 <= est <= max(amounts) + 1e-10:
+                est_lines.append(f"{lane.name}: " + tr('quant_outside'))
+                continue
             est_lines.append(tr("std_sample_est_line", name=lane.name, est=est))
         txt = tr("std_curve_summary", metric=self.quant_method.currentText(), r2=r2, slope=slope, icept=icept)
         if est_lines:
@@ -1684,6 +1710,9 @@ class LanesMixin:
         문제라, 클릭으로 캔버스 쪽을 짚어주게 했다."""
         it = self.result_table.item(row, 0)
         self.gel.selected_band = it.data(Qt.UserRole) if it else None
+        if self.gel.selected_band and getattr(self, '_active_tool', None) == 'results':
+            self.gel.selected_lane = self.gel.selected_band[0]
+            self._update_workflow_state()
         self.gel.update()
 
     def _on_gel_band_selected(self, lane, band_index):

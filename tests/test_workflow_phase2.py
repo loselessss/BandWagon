@@ -115,12 +115,49 @@ class WorkflowPhase2Test(unittest.TestCase):
         self.win._compute_std()
         self.assertIsNone(self.win.std_view._xy)
 
+    def test_bsa_calibration_recovers_mass_and_rejects_extrapolation(self):
+        self.assign_bsa(0, 2); self.assign_bsa(1, 1)
+        for lane, value in zip(self.win.lanes, (210., 110., 160.)):
+            lane.peak_area = np.full(len(lane.peaks), value)
+        self.win._compute_std()
+        self.assertIn('1.50 μg', self.win.std_label.text())
+        self.win.lanes[2].peak_area[:] = 250
+        self.win._compute_std()
+        self.assertIn(tr('quant_outside'), self.win.std_label.text())
+        self.win.lanes[0].peak_area[:] = 50
+        self.win._compute_std()
+        self.assertIsNone(self.win.std_view._xy)
+        self.assertEqual(self.win.std_label.text(), tr('quant_nonpositive'))
+
     def test_zero_amount_blank_standard_remains_supported(self):
         self.assign_bsa(0, 1); self.assign_bsa(1, 0)
         self.assertEqual(self.win.lanes[1].bsa_amount, 0)
         self.assertIsNotNone(self.win.std_view._xy)
         self.win._on_gel_lane_selected(self.win.lanes[1])
         self.assertEqual(self.win.quant_amount.value(), 0)
+
+    def test_removed_standard_keeps_preview_and_reapplied_mass_in_sync(self):
+        w = self.win
+        w.quant_lane_combo.setCurrentIndex(0)
+        w.bsa_concentration.setValue(2); w.bsa_load.setValue(3); w.quant_apply.click()
+        w.quant_remove.click()
+        w.quant_lane_combo.setCurrentIndex(1); w.quant_lane_combo.setCurrentIndex(0)
+        self.assertEqual(w.quant_amount.value(), 6)
+        w.quant_apply.click()
+        self.assertEqual(w.lanes[0].bsa_amount, w.quant_amount.value())
+
+    def test_missing_standard_blocks_fit_until_removed(self):
+        w = self.win
+        self.assign_bsa(0, 2); self.assign_bsa(1, 1)
+        self.assertIsNotNone(w.std_view._xy)
+        self.assign_bsa(2, 3)
+        lane = w.lanes[2]
+        lane.peaks = lane.peak_area = lane.peak_volume = np.array([])
+        w._compute_std()
+        self.assertIsNone(w.std_view._xy)
+        self.assertEqual(w.std_label.text(), tr('quant_missing_standard', lanes=lane.name))
+        w.quant_remove.click()
+        self.assertIsNotNone(w.std_view._xy)
 
     def test_stale_results_allow_image_copy_but_block_other_output(self):
         self.assign_bsa(0, 2); self.assign_bsa(1, 1)

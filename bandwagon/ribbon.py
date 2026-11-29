@@ -193,6 +193,9 @@ class RibbonMixin:
         hints = ('workflow_prepare_hint', 'workflow_lanes_hint', 'workflow_marker_hint', 'workflow_results_hint')
         hint = hints[stage]
         if not image: hint = 'workflow_empty_hint'
+        elif stage == 0 and getattr(self, '_active_tool', '') == 'crop': hint = 'workflow_crop_hint'
+        elif stage == 1 and not self.lanes: hint = 'workflow_define_hint'
+        elif stage == 2 and self.lanes and getattr(self, '_analysis_stale', False): hint = 'workflow_redetect_here'
         elif stage == 2 and not detected: hint = 'workflow_detect_hint'
         elif stage in (2, 3) and getattr(self, '_analysis_stale', False): hint = 'workflow_stale_hint'
         self.workflow_hint.setText(tr(hint))
@@ -210,6 +213,12 @@ class RibbonMixin:
             self.workflow_next.setEnabled(image)
             self.workflow_next.setToolTip(tr('quant_to_results_tip'))
         selected = self.gel.selected_lane
+        self.edit_result_lane.setEnabled(selected is not None and selected in self.lanes)
+        if stage == 1 and getattr(self, '_return_from_lane_edit', False):
+            label = 'redetect_to_results' if self._analysis_stale else 'return_to_results'
+            self.workflow_next.setText(tr(label))
+            self.workflow_next.setToolTip(tr(label))
+            self.workflow_next.setEnabled(bool(self.lanes))
         if selected in self.lanes:
             self.selected_lane_summary.setText(tr('workflow_selected_lane', name=selected.name,
                 left=selected.x1, right=selected.x2, width=selected.x2 - selected.x1 + 1))
@@ -217,17 +226,37 @@ class RibbonMixin:
         self._sync_quant_controls()
         # Detection/assignment is primary until complete; afterwards the next
         # step is primary. Never present two competing blue execution buttons.
-        cta_state = (fresh, calibrated, bool(self.lanes), stage)
+        needs_marker = fresh and not calibrated and any(lane.kind == 'marker' for lane in self.lanes)
+        cta_state = (fresh, needs_marker, bool(self.lanes), stage)
         if getattr(self, '_workflow_cta_state', None) != cta_state:
             self.btn_detect_bands.setStyleSheet(self._btn_css() if fresh else self._btn_accent_css())
-            self.btn_marker_setup.setStyleSheet(self._btn_css() if calibrated or not self.lanes else self._btn_accent_css())
-            self.workflow_next.setStyleSheet(self._btn_accent_css())
+            self.btn_marker_setup.setStyleSheet(self._btn_accent_css() if needs_marker else self._btn_css())
+            self.workflow_next.setStyleSheet(self._btn_css() if stage == 2 and needs_marker
+                                            else self._btn_accent_css())
             self._workflow_cta_state = cta_state
+
+    def _edit_lane_from_results(self):
+        lane = self.gel.selected_lane
+        if self._active_tool != 'results' or lane not in self.lanes: return
+        self._select_ribbon_tool('manual_lanes')
+        if self._active_tool == 'manual_lanes':
+            self._return_from_lane_edit = True
+            self._on_gel_lane_selected(lane)
+            self._update_workflow_state()
 
     def _workflow_advance(self):
         self._update_workflow_state()
         if not self.workflow_next.isEnabled(): return
         stage = self.ribbon.currentIndex()
+        if stage == 1 and getattr(self, '_return_from_lane_edit', False):
+            lane = self.gel.selected_lane
+            if self._analysis_stale and not self.run_analysis(): return
+            self._select_ribbon_tool('results')
+            if lane in self.lanes:
+                self._on_gel_lane_selected(lane)
+                self.gel.selected_lane = lane
+                self.gel.update()
+            return
         if stage == 3 and self._active_tool == 'quant': self._select_ribbon_tool('results')
         elif stage == 3: self.copy_image()
         else: self.ribbon.setCurrentIndex(stage + 1)
@@ -316,6 +345,7 @@ class RibbonMixin:
         try:
             selected = self.gel.selected_lane
             self._active_tool = name
+            if name != 'manual_lanes': self._return_from_lane_edit = False
             if name == 'memo':
                 self._memo_stage = self.ribbon.currentIndex()
                 category = self._memo_stage

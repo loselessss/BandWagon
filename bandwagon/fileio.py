@@ -221,6 +221,7 @@ class FileIOMixin:
         여기서 비운다 — 새 pristine은 다음 _record_op 때 현재 _orig 기준으로
         자동 재설정된다."""
         self._detach_recovery()
+        self._return_from_lane_edit = False
         self._project_marker_preset = None
         previous_history_suspended = self._history_suspended
         self._history_suspended = True
