@@ -235,7 +235,7 @@ def render_analysis_overlay(base_img, lanes, band_style="area", transparent_bg=F
                             show_border=True, show_marker_mw=True, show_annotation=True,
                             show_bands=True, mw_marker_only=False, text_opacity=100,
                             graphic_opacity=100, image_opacity=100, font_scale=1.0,
-                            show_lane_mw=None):
+                            show_lane_mw=None, vertical_names=False):
     """base_img 위에 레인 경계·검출 밴드·MW 라벨을 그려 합성한 새 이미지를
     반환한다(화면 캡처가 아니라 원본 좌표 기준으로 직접 그림 — 저장 해상도가
     화면 크기에 좌우되지 않음).
@@ -318,6 +318,12 @@ def render_analysis_overlay(base_img, lanes, band_style="area", transparent_bg=F
         if lane.kind == "marker": label += " [M]"
         elif lane.kind == "bsa": label += " [BSA]"
         lane_w = max(1, lane.x2 - lane.x1)
+        if vertical_names:
+            font, _ = _font_to_fit(label, W, base_size=14)
+            bbox = measure.textbbox((0, 0), label, font=font)
+            lane_labels.append((lane, [label], font, font.size + px(3)))
+            header_h = max(header_h, bbox[2]-bbox[0]+px(8))
+            continue
         font, _ = _font_to_fit(label, lane_w - px(8))
         lines = _wrap_lines(label, font, lane_w - px(8))
         line_h = font.size + px(3)
@@ -369,8 +375,8 @@ def render_analysis_overlay(base_img, lanes, band_style="area", transparent_bg=F
                     top += header_h; bot += header_h
                     # 영역을 옅은 반투명 채우기로, 위/아래 경계는 또렷한 선으로
                     odraw.rectangle([lane.x1, top, lane.x2, bot], fill=col + (55,))
-                    odraw.line([(lane.x1, top), (lane.x2, top)], fill=col + (255,), width=1)
-                    odraw.line([(lane.x1, bot), (lane.x2, bot)], fill=col + (255,), width=1)
+                    odraw.line([(lane.x1, top), (lane.x2, top)], fill=col + (255,), width=px(2))
+                    odraw.line([(lane.x1, bot), (lane.x2, bot)], fill=col + (255,), width=px(2))
     overlay.putalpha(overlay.getchannel("A").point(
         lambda a: round(a * max(0, min(100, graphic_opacity)) / 100)))
     img = Image.alpha_composite(img, overlay)
@@ -381,6 +387,13 @@ def render_analysis_overlay(base_img, lanes, band_style="area", transparent_bg=F
     # ── 2패스: 레인 이름 — 헤더 띠 안에만 그려 이미지와 절대 안 겹친다 ──
     for lane, lines, font, line_h in lane_labels:
         col = (lane.color.red(), lane.color.green(), lane.color.blue())
+        if vertical_names:
+            bbox = draw.textbbox((0, 0), lines[0], font=font)
+            tile = Image.new('RGBA', (max(1,bbox[2]-bbox[0]+px(4)), max(1,bbox[3]-bbox[1]+px(4))), (0,0,0,0))
+            ImageDraw.Draw(tile).text((px(2)-bbox[0], px(2)-bbox[1]), lines[0], font=font, fill=_col(col))
+            tile = tile.transpose(Image.Transpose.ROTATE_270)
+            text_layer.alpha_composite(tile, (max(0, int((lane.x1+lane.x2-tile.width)/2)), px(2)))
+            continue
         for i, line in enumerate(lines):
             bbox = draw.textbbox((0, 0), line, font=font)
             line_w = bbox[2] - bbox[0]

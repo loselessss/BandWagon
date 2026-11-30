@@ -9,12 +9,11 @@ _replay_history)에 함께 기록된다 — _commit_lanes()가 "lanes" 연산을
 기록하고, _apply_lanes_snapshot()이 _replay_history()의 호출을 받아
 복원을 책임진다(자세한 내용은 geometry.py의 _GEOMETRY_OPS 주석 참고)."""
 import numpy as np
-import weakref
 from PyQt5.QtWidgets import (
     QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView,
     QInputDialog, QLabel, QPushButton, QSpinBox, QTableWidget,
     QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QScrollArea, QToolButton,
-    QStyledItemDelegate, QLineEdit, QSizePolicy, QListView, QDoubleSpinBox,
+    QStyledItemDelegate, QLineEdit, QSizePolicy, QListView, QDoubleSpinBox, QSlider,
 )
 from PyQt5.QtCore import Qt, QTimer, QEvent, QSize, pyqtSignal
 
@@ -23,7 +22,7 @@ from .imaging import lane_boundary_signal
 from .fluent_icons import icon
 from .theme import *
 from .models import Lane
-from .lane_geometry import valid_lane_spans, regular_lane_spans, signal_lane_spans
+from .lane_geometry import valid_lane_spans, regular_lane_spans, signal_lane_spans, resize_lane_spans
 from .widgets import StdCurveView, FineSlider
 from .checkbox import TickCheckBox
 from .dialogs import MarkerDialog, MarkerPresetManager, _dialog_style, _no_help_button
@@ -160,6 +159,22 @@ class LanesMixin:
         auto = QPushButton(tr("btn_auto_detect_lanes")); auto.clicked.connect(self._auto_lanes)
         auto.setStyleSheet(self._btn_css())
         h.addWidget(auto)
+        h.addWidget(QLabel(tr('lane_width_scale')))
+        self.lane_width_slider = QSlider(Qt.Horizontal)
+        self.lane_width_slider.setRange(50, 250)
+        self.lane_width_slider.setSingleStep(10)
+        self.lane_width_slider.setValue(100)
+        self.lane_width_slider.setTracking(False)
+        self.lane_width_slider.setEnabled(False)
+        h.addWidget(self.lane_width_slider)
+        self.lane_width_note = QLabel()
+        self.lane_width_note.setWordWrap(True)
+        self.lane_width_note.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        h.addWidget(self.lane_width_note)
+        self._show_lane_width_note(100, 0)
+        self.lane_width_slider.sliderMoved.connect(self._preview_lane_width)
+        self.lane_width_slider.valueChanged.connect(self._apply_lane_width)
+        self.lane_width_slider.sliderReleased.connect(self._clear_lane_width_preview)
         self.selected_lane_summary = QLabel(tr('workflow_select_lane_hint'))
         self.selected_lane_summary.setWordWrap(True)
         self.selected_lane_summary.setStyleSheet(f'color:{CYAN};padding:4px 0;')
@@ -359,6 +374,12 @@ class LanesMixin:
         self.gel.focus_overlay = self.chk_focus_overlay.isChecked()
         self.chk_focus_overlay.toggled.connect(self._set_focus_overlay)
         style_layout.addWidget(self.chk_focus_overlay)
+        self.chk_vertical_lane_names = TickCheckBox(tr('vertical_lane_names'))
+        self.chk_vertical_lane_names.setStyleSheet(self._checkbox_css())
+        self.chk_vertical_lane_names.setChecked(self._layout_settings.value('view/vertical_lane_names', False, type=bool))
+        self.gel.vertical_lane_names = self.chk_vertical_lane_names.isChecked()
+        self.chk_vertical_lane_names.toggled.connect(self._set_vertical_lane_names)
+        style_layout.addWidget(self.chk_vertical_lane_names)
         v.addWidget(style_wrap)
         style_wrap.hide()
         self.lane_style_toggle.toggled.connect(style_wrap.setVisible)
@@ -427,6 +448,7 @@ class LanesMixin:
         self._show_lane_tool('manual_lanes')
 
     def _show_lane_tool(self, name):
+        self._clear_lane_width_preview()
         show_detection = name == 'marker'
         for key, widget in self.lane_tools.items():
             widget.setVisible(key == name if key != 'marker' else
@@ -473,6 +495,12 @@ class LanesMixin:
         self.gel.focus_overlay = enabled
         self.gel.update()
         self._layout_settings.setValue('view/focus_overlay', enabled)
+        self._layout_settings.sync()
+
+    def _set_vertical_lane_names(self, enabled):
+        self.gel.vertical_lane_names = enabled
+        self.gel.update()
+        self._layout_settings.setValue('view/vertical_lane_names', enabled)
         self._layout_settings.sync()
 
     def _update_marker_presets(self):
@@ -899,6 +927,41 @@ class LanesMixin:
         self.status.showMessage(tr("status_lane_changed_reanalyze"))
         self._commit_lanes()
 
+    def _lane_widths_at(self, percent):
+        spans = [(lane.x1, lane.x2) for lane in self.lanes]
+        width = 0 if self._gray_orig is None else self._gray_orig.shape[1]
+        return resize_lane_spans(spans, width, percent)
+
+    def _show_lane_width_note(self, percent, limited):
+        text = tr('lane_width_preview', percent=percent)
+        if limited:
+            text += ' · ' + tr('lane_width_limited', count=limited)
+        self.lane_width_note.setText(text)
+
+    def _preview_lane_width(self, percent):
+        spans, limited = self._lane_widths_at(percent)
+        self.gel.lane_width_preview = spans
+        self._show_lane_width_note(percent, limited)
+        self.gel.update()
+
+    def _clear_lane_width_preview(self):
+        self.gel.lane_width_preview = None
+        self._show_lane_width_note(100, 0)
+        self.gel.update()
+
+    def _apply_lane_width(self, percent):
+        self._clear_lane_width_preview()
+        self.lane_width_slider.blockSignals(True)
+        self.lane_width_slider.setValue(100)
+        self.lane_width_slider.blockSignals(False)
+        spans, limited = self._lane_widths_at(percent)
+        if spans is not None and spans != [(lane.x1, lane.x2) for lane in self.lanes]:
+            for lane, (left, right) in zip(self.lanes, spans):
+                lane.x1, lane.x2 = left, right
+            self._on_lane_edge_changed()
+        if limited:
+            self.status.showMessage(tr('lane_width_limited', count=limited))
+
     def _lanes_from_reference(self):
         if self._gray_orig is None:
             self._info(tr('no_image_title'), tr('no_image_msg'))
@@ -970,15 +1033,7 @@ class LanesMixin:
         if spans is None or not valid_lane_spans(spans, W, count=n_target, contiguous=True):
             self._info(tr("detect_fail_title"), tr("detect_fail_count_msg", n=n_target))
             return
-        partitions = tuple(spans)
-
-        marker_index = None
-        if self.marker_preset_combo.currentData() is not None:
-            marker_index = self.sp_marker_lane.value() - 1
-        else:
-            marker_index = next((i for i, lane in enumerate(sorted(self.lanes, key=lambda item: item.x1))
-                                 if lane.kind == 'marker'), None)
-        spans = signal_lane_spans(sm, spans, marker_index)
+        spans = signal_lane_spans(sm, spans, independent=True)
         if spans is None:
             self._info(tr('detect_fail_title'), tr('detect_fail_count_msg', n=n_target))
             return
@@ -1001,9 +1056,6 @@ class LanesMixin:
             lane.bsa_concentration = saved.get('bsa_concentration')
             lane.bsa_load = saved.get('bsa_load')
         self._commit_lanes()   # 자동 검출 전체를 되돌리기 한 단계로 기록
-        self._auto_width_reference = (partitions, sm.copy(),
-                                      tuple((lane.x1, lane.x2) for lane in sorted(self.lanes, key=lambda item: item.x1)),
-                                      weakref.ref(self._gray_orig))
         self.status.showMessage(tr("status_auto_lane_done", n=len(spans)))
         # Band extraction follows naming/type assignment in stage three.
         self._mark_analysis_stale()
@@ -1185,7 +1237,6 @@ class LanesMixin:
         됨 — _replay_history의 _GEOMETRY_OPS 리셋 규칙이 이미 같은 효과를
         재현한다). 사용자가 직접 누르는 '레인 전체 삭제' 버튼은
         _on_clear_lanes_clicked가 처리한다."""
-        self._auto_width_reference = None
         self.lanes = []
         if hasattr(self, 'marker_preset_combo') and self.marker_preset_combo.currentData() is not None:
             self._prepared_marker_pending = True
@@ -1207,6 +1258,7 @@ class LanesMixin:
         이 함수가 불려서(_commit_lanes -> _apply_lanes_snapshot), 스크롤
         위치를 미리 저장해뒀다가 되돌리지 않으면 레인이 많을 때 편집할
         때마다 맨 위로 튕겨서 매우 불편했다(실사용 중 보고됨)."""
+        self.lane_width_slider.setEnabled(bool(self.lanes))
         scroll_pos = self.lane_table.verticalScrollBar().value()
         selected_row = self.lane_table.currentRow()
         self.lane_table.blockSignals(True)
@@ -1377,7 +1429,6 @@ class LanesMixin:
             # Stage two describes lanes; it must not detect bands or request MW.
             lane.kind = new_kind
             if new_kind == 'marker':
-                self._fit_auto_widths_to_marker(lane)
                 self.sp_marker_lane.blockSignals(True)
                 self.sp_marker_lane.setValue(self.lanes.index(lane) + 1)
                 self.sp_marker_lane.blockSignals(False)
@@ -1436,25 +1487,6 @@ class LanesMixin:
                 self._refresh_results()
             else:
                 self.status.showMessage(tr('mw_regression_placeholder'))
-
-    def _fit_auto_widths_to_marker(self, marker):
-        """Only narrow untouched automatic lanes; never move their centres."""
-        reference = getattr(self, '_auto_width_reference', None)
-        ordered = sorted(self.lanes, key=lambda item: item.x1)
-        if not reference or marker not in ordered or any(item.profile is not None for item in ordered):
-            return
-        partitions, signal, original, gray_ref = reference
-        if gray_ref() is not self._gray_orig or tuple((item.x1, item.x2) for item in ordered) != original:
-            return
-        suggested = signal_lane_spans(signal, partitions, ordered.index(marker))
-        if not suggested:
-            return
-        for item, (a, b) in zip(ordered, suggested):
-            width = b - a + 1
-            if width >= item.x2 - item.x1 + 1:
-                continue
-            left = item.x1 + (item.x2 - item.x1 + 1 - width) // 2
-            item.x1, item.x2 = left, left + width - 1
 
     def _edit_marker(self, lane, prepared=False):
         """Apply a matching preset immediately; ask only for manual entry or

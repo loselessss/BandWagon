@@ -22,6 +22,19 @@ from bandwagon.imaging import pil_to_pixmap
 
 
 class GelInteractionsTest(unittest.TestCase):
+    def test_vertical_lane_label_remains_clickable(self):
+        gel = GelView()
+        try:
+            gel.resize(640, 480)
+            gel.set_image(pil_to_pixmap(Image.new('RGB', (200, 160), 'white')), (200, 160))
+            lane = Lane(0, 30, 90); lane.name = 'Sample long name'
+            gel.set_lanes([lane]); gel.vertical_lane_names = True; gel.show()
+            self.app.processEvents()
+            gel.grab()
+            self.assertIs(gel._lane_label_hit((gel._ix_to_wx(30)+gel._ix_to_wx(90))/2,
+                                              gel._rect.top()+10), lane)
+        finally:
+            gel.close()
     def test_manual_lane_drag_has_distinct_feedback_in_all_overlay_modes(self):
         gel = GelView()
         try:

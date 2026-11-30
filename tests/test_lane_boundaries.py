@@ -2,10 +2,17 @@ import unittest
 import numpy as np
 from bandwagon.imaging import lane_boundary_signal
 from bandwagon.lanes import LanesMixin
-from bandwagon.lane_geometry import valid_lane_spans, regular_lane_spans
+from bandwagon.lane_geometry import valid_lane_spans, regular_lane_spans, resize_lane_spans
 
 
 class LaneBoundaryTest(unittest.TestCase):
+    def test_scale_preserves_image_order_neighbours_and_centres(self):
+        original = [(48, 61), (2, 21), (34, 43)]
+        expanded, limited = resize_lane_spans(original, 64, 250)
+        self.assertEqual(limited, 3)
+        self.assertEqual(expanded, [(46, 63), (0, 23), (32, 45)])
+        self.assertTrue(valid_lane_spans(expanded, 64))
+        self.assertEqual([sum(pair) for pair in expanded], [sum(pair) for pair in original])
     def test_distinct_centres_cannot_bypass_width_limits(self):
         x = np.arange(600)
         signal = sum(np.exp(-.5 * ((x - centre) / 12) ** 2)

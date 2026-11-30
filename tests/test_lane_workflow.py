@@ -13,6 +13,20 @@ from bandwagon.models import Lane
 
 
 class LaneWorkflowTest(unittest.TestCase):
+    def test_width_slider_previews_then_commits_without_moving_centres(self):
+        self.win._auto_lanes()
+        before = [(l.x1, l.x2) for l in self.win.lanes]
+        self.win._preview_lane_width(50)
+        after = self.win.gel.lane_width_preview
+        self.assertEqual([(l.x1, l.x2) for l in self.win.lanes], before)
+        self.assertNotEqual(after, before)
+        self.assertEqual([a+b for a,b in after], [a+b for a,b in before])
+        self.win.lane_width_slider.setValue(50)
+        self.assertEqual([(l.x1, l.x2) for l in self.win.lanes], after)
+        self.assertIsNone(self.win.gel.lane_width_preview)
+        self.win._undo()
+        self.assertEqual([(l.x1, l.x2) for l in self.win.lanes], before)
+
     def test_horizontal_range_limits_detection_and_restores_full_image_coordinates(self):
         self.win._select_ribbon_tool('manual_lanes')
         self.win.chk_lane_xrange.setChecked(True)
@@ -64,7 +78,7 @@ class LaneWorkflowTest(unittest.TestCase):
         self.win._apply_document_snapshot({'analysis_params': {}})
         self.assertEqual(self.win.sp_lane_sensitivity.value(), 50)
 
-    def test_marker_selection_fits_only_untouched_auto_lanes(self):
+    def test_marker_selection_does_not_override_independent_auto_widths(self):
         signal = np.zeros(160); signal[20:50] = 1; signal[95:145] = 1
         with patch('bandwagon.lanes.lane_boundary_signal', return_value=signal):
             self.win._auto_lanes()
@@ -72,9 +86,8 @@ class LaneWorkflowTest(unittest.TestCase):
         self.win.lane_table.item(1, 0).setText('Sample')
         self.win.lane_table.cellWidget(0, 1).activated[int].emit(1)
         after = [(lane.x1, lane.x2) for lane in self.win.lanes]
-        self.assertLess(after[0][1] - after[0][0], before[0][1] - before[0][0])
-        self.assertEqual([b-a+1 for a, b in after], [32, 40])
-        self.assertTrue(all(abs((a+b)-(c+d)) <= 1 for (a,b),(c,d) in zip(before, after)))
+        self.assertEqual([b-a+1 for a, b in after], [32, 54])
+        self.assertEqual(after, before)
         self.assertEqual(self.win.lanes[1].name, 'Sample')
         self.assertTrue(all(lane.peaks is None for lane in self.win.lanes))
         self.win._undo()
@@ -100,7 +113,6 @@ class LaneWorkflowTest(unittest.TestCase):
         self.win._auto_lanes(); self.win.run_analysis()
         self.assertGreater(self.win.lanes[0].x1, 0)
         self.assertLess(self.win.lanes[-1].x2, 159)
-        self.assertEqual(len({lane.x2 - lane.x1 + 1 for lane in self.win.lanes}), 1)
         self.assertEqual(self.win.lanes[0].kind, 'marker')
         self.assertTrue(self.win.lanes[1].mw)
         self.assertEqual(self.win._active_tool, 'manual_lanes')

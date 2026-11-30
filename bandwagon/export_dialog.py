@@ -17,7 +17,7 @@ from .imaging import pil_to_pixmap, render_analysis_overlay
 
 
 DEFAULT_OPTIONS = dict(photo=True, border=True, bands=False, marker_mw=True, lane_mw=False, annotation=True,
-                       text_transparency=0, graphic_transparency=0, linked=True)
+                       vertical_names=False, text_transparency=0, graphic_transparency=0, linked=True)
 
 
 def render_export(source, lanes, options, font_scale=1.0, band_style='area'):
@@ -29,7 +29,8 @@ def render_export(source, lanes, options, font_scale=1.0, band_style='area'):
         show_lane_mw=options.get('lane_mw', False),
         text_opacity=100 - options["text_transparency"],
         graphic_opacity=100 - options["graphic_transparency"],
-        image_opacity=100 - options["graphic_transparency"], font_scale=font_scale)
+        image_opacity=100 - options["graphic_transparency"], font_scale=font_scale,
+        vertical_names=options.get('vertical_names', False))
 
 
 class ExportPreview(QWidget):
@@ -92,6 +93,10 @@ class ExportDialog(QDialog):
             if key in self._unavailable_options: check.setEnabled(False)
             check.setStyleSheet(parent._checkbox_css() if parent else "")
             controls.addWidget(check); self.checks[key] = check
+        self.vertical_names = QCheckBox(tr('vertical_lane_names'))
+        self.vertical_names.setStyleSheet(parent._checkbox_css() if parent else "")
+        self.vertical_names.setChecked(saved['vertical_names'])
+        controls.addWidget(self.vertical_names)
         hint = QLabel(tr("export_elements_hint")); hint.setWordWrap(True)
         controls.addWidget(hint)
         form = QFormLayout()
@@ -130,6 +135,7 @@ class ExportDialog(QDialog):
         self.timer.timeout.connect(self.refresh_preview)
         for check in self.checks.values():
             check.toggled.connect(self.schedule_preview)
+        self.vertical_names.toggled.connect(self.schedule_preview)
         self.text_alpha.valueChanged.connect(lambda value: self._alpha_changed(self.graphic_alpha, value))
         self.graphic_alpha.valueChanged.connect(lambda value: self._alpha_changed(self.text_alpha, value))
         self.linked.toggled.connect(self._link_changed)
@@ -158,7 +164,7 @@ class ExportDialog(QDialog):
         return super().eventFilter(obj, event)
 
     def options(self):
-        return {**{key: check.isChecked() for key, check in self.checks.items()},
+        return {**{key: check.isChecked() for key, check in self.checks.items()}, 'vertical_names': self.vertical_names.isChecked(),
                 "text_transparency": self.text_alpha.value(),
                 "graphic_transparency": self.graphic_alpha.value(), "linked": self.linked.isChecked()}
 

@@ -3,7 +3,7 @@ import math
 import numpy as np
 
 
-def signal_lane_spans(signal, partitions, marker_index=None):
+def signal_lane_spans(signal, partitions, marker_index=None, *, independent=False):
     """Fit analysis windows inside search partitions, allowing unused margins.
 
     The marker's measured signal width is a prior, not a forced common width.
@@ -12,6 +12,9 @@ def signal_lane_spans(signal, partitions, marker_index=None):
     marker, use the median measured lane width as the prior. Flat or
     ambiguous evidence leaves the partition unchanged rather than inventing a
     narrow band. Search partitions are disjoint, so fitted windows cannot overlap.
+
+    With independent=True, use each reliable local width as measured instead
+    of limiting its growth relative to the reference.
     """
     signal = np.asarray(signal, dtype=float)
     if signal.ndim != 1 or not np.isfinite(signal).all() or not valid_lane_spans(partitions, len(signal)):
@@ -56,13 +59,34 @@ def signal_lane_spans(signal, partitions, marker_index=None):
         if support is not None and support[2]:
             measured = support[1] - support[0] + 1
             measured += max(2, int(round(measured * .08)))
-            width = int(round(np.clip((target + measured) / 2, target, target * 1.25)))
+            width = measured if independent else int(round(np.clip((target + measured) / 2, target, target * 1.25)))
         # A narrow partition constrains only its own lane, not every lane.
         width = min(width, right - left + 1)
         centre = (left + right) / 2 if support is None else (support[0] + support[1]) / 2
         start = max(left, min(right - width + 1, int(round(centre - (width - 1) / 2))))
         result.append((start, start + width - 1))
     return result if valid_lane_spans(result, len(signal), count=len(partitions)) else None
+
+
+def resize_lane_spans(spans, width, percent):
+    """Scale around each fixed centre without crossing neighbours or image edges."""
+    if not valid_lane_spans(spans, width):
+        return None, 0
+    result = list(spans)
+    order = sorted(range(len(spans)), key=lambda i: spans[i][0])
+    limited = 0
+    for pos, i in enumerate(order):
+        left, right = spans[i]
+        current = right - left + 1
+        delta = max(-((current-1)//2), round(current * (percent-100) / 200))
+        if delta > 0:
+            room_left = left if pos == 0 else (left-spans[order[pos-1]][1]-1)//2
+            room_right = width-1-right if pos == len(order)-1 else (spans[order[pos+1]][0]-right-1)//2
+            capped = min(delta, room_left, room_right)
+            limited += int(capped < delta)
+            delta = capped
+        result[i] = (left-delta, right+delta)
+    return result, limited
 
 
 def valid_lane_spans(spans, width, *, count=None, contiguous=False):

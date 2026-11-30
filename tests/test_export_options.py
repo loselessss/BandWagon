@@ -16,6 +16,12 @@ from bandwagon.models import Lane
 
 
 class ExportOptionsTest(unittest.TestCase):
+    def test_vertical_names_render_in_separate_header(self):
+        options = dict(DEFAULT_OPTIONS, vertical_names=True)
+        vertical = render_export(self.source, self.lanes, options)
+        horizontal = render_export(self.source, self.lanes, dict(options, vertical_names=False))
+        self.assertGreater(vertical.height, self.source.height)
+        self.assertNotEqual(vertical.tobytes(), horizontal.tobytes())
     def test_ctrl_c_accepts_current_copy_options_but_not_save_dialog(self):
         dialog = ExportDialog(self.source, self.lanes, self.settings)
         dialog.show(); dialog.activateWindow(); self.app.processEvents()

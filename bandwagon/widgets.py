@@ -295,6 +295,8 @@ class GelView(CropToolMixin, QWidget):
         self.mode = "lane"
         self.show_overlay = True  # 라이브 프리뷰에서 레인/밴드/MW 오버레이 표시 여부
         self.focus_overlay = True  # 화면 강조만 변경; 내보내기 렌더러와 독립
+        self.vertical_lane_names = False
+        self.lane_width_preview = None
         self.band_display_style = "area"  # "area"(경계 영역) 또는 "line"(피크 위치 한 줄)
         self.selected_band = None  # (lane, band_index) — 결과 표에서 고른 밴드를 캔버스에서 굵게 강조
         self.selected_lane = None
@@ -517,6 +519,12 @@ class GelView(CropToolMixin, QWidget):
             width = max(40, x2 - x1)
             metrics = QFontMetrics(QFont('DejaVu Sans', 8, QFont.Normal if self.focus_overlay else QFont.Bold))
             tag = lane.name + (' [M]' if lane.kind == 'marker' else ' [BSA]' if lane.kind == 'bsa' else '')
+            if self.vertical_lane_names:
+                height = min(metrics.horizontalAdvance(tag), max(1, int(r.height())))
+                label_rect = QRectF((x1+x2)/2-metrics.height()/2, r.top()+2, metrics.height(), height)
+                if label_rect.contains(QPointF(wx, wy)):
+                    return lane
+                continue
             natural = metrics.boundingRect(QRect(0, 0, int(width), 10000), Qt.TextWordWrap, tag)
             height = min(natural.height(), metrics.lineSpacing() * 3)
             label_rect = QRectF(x1 + 2, r.top() + 2, width, height)
@@ -863,8 +871,8 @@ class GelView(CropToolMixin, QWidget):
             if not self.focus_overlay or selected:
                 fill = QColor(col); fill.setAlpha(10 if self.focus_overlay else 40)
                 qp.fillRect(QRectF(x1, r.top(), x2 - x1, r.height()), fill)
-            col.setAlpha(220 if selected or not self.focus_overlay else 90 if self.mode == 'lane' else 40)
-            qp.setPen(QPen(col, 2 if selected and self.focus_overlay else 1))
+            col.setAlpha(230 if selected or not self.focus_overlay else 175)
+            qp.setPen(QPen(col, 2))
             qp.drawRect(QRectF(x1, r.top(), x2 - x1, r.height()))
             if lane is self.selected_lane and not self.focus_overlay:
                 qp.setPen(QPen(QColor(255, 255, 255), 3))
@@ -888,7 +896,7 @@ class GelView(CropToolMixin, QWidget):
                         is_sel = self.selected_band == (lane, j)
                         band_color = QColor(CYAN if self.focus_overlay and selected else lane.color)
                         band_color.setAlpha(220)
-                        qp.setPen(QPen(band_color, 3 if is_sel else 1))
+                        qp.setPen(QPen(band_color, 3 if is_sel else 2))
                         qp.drawLine(QPointF(x1, wy), QPointF(x2, wy))
                 else:
                     for j, (top, bot) in enumerate(bounds):
@@ -899,7 +907,7 @@ class GelView(CropToolMixin, QWidget):
                         qp.fillRect(QRectF(x1, wtop, x2 - x1, wbot - wtop), band_col)
                         edge_color = QColor(CYAN if self.focus_overlay and selected else lane.color)
                         edge_color.setAlpha(220)
-                        qp.setPen(QPen(edge_color, 2 if is_sel else 1))
+                        qp.setPen(QPen(edge_color, 3 if is_sel else 2))
                         qp.drawLine(QPointF(x1, wtop), QPointF(x2, wtop))
                         qp.drawLine(QPointF(x1, wbot), QPointF(x2, wbot))
                         if is_sel:
@@ -907,6 +915,13 @@ class GelView(CropToolMixin, QWidget):
                             # 굵은 흰 테두리로 감싸서 어느 레인 색이든 눈에 띄게 한다.
                             qp.setPen(QPen(QColor(255, 255, 255), 2))
                             qp.drawRect(QRectF(x1, wtop, x2 - x1, wbot - wtop))
+
+        if self.lane_width_preview is not None and self.mode == 'lane':
+            qp.setPen(QPen(QColor(CYAN), 2, Qt.DashLine))
+            qp.setBrush(Qt.NoBrush)
+            for left, right in self.lane_width_preview:
+                x1, x2 = self._ix_to_wx(left), self._ix_to_wx(right+1)
+                qp.drawRect(QRectF(x1, r.top(), x2-x1, r.height()))
 
         # 텍스트(레인 제목 + MW)는 모든 레인 박스를 다 그린 뒤 별도 패스로 그린다.
         # 한 루프 안에서 레인마다 박스→글자를 순서대로 그리면, 다음 레인의 박스가
@@ -922,19 +937,29 @@ class GelView(CropToolMixin, QWidget):
                 qp.setFont(QFont("DejaVu Sans", 8, QFont.Normal if self.focus_overlay else QFont.Bold))
                 name_w = max(40, x2 - x1)
                 fm_name = qp.fontMetrics()
+                if self.vertical_lane_names:
+                    name_h = min(fm_name.horizontalAdvance(tag), max(1, int(r.height()) - 4))
+                    qp.save()
+                    qp.setClipRect(r)
+                    qp.translate((x1+x2)/2 + fm_name.height()/2, r.top()+2)
+                    qp.rotate(90)
+                    qp.drawText(QRectF(0, 0, name_h, fm_name.height()),
+                                Qt.AlignLeft | Qt.AlignVCenter, tag)
+                    qp.restore()
+                else:
                 # 레인 이름이 길면 최대 3줄까지 줄바꿈 허용 — 그 이상은 (드물게 아주
                 # 긴 이름) 잘린다. 실제로 몇 줄 썼는지 알아야, 아래 MW 라벨 시작
                 # 위치를 그 밑으로 밀어 겹침을 막을 수 있다(예: 마커 맨 위 밴드가
                 # 250 이상이라 캔버스 맨 위에 가깝게 찍히면 이름과 겹치던 문제).
-                natural = fm_name.boundingRect(QRect(0, 0, int(name_w), 10_000),
+                    natural = fm_name.boundingRect(QRect(0, 0, int(name_w), 10_000),
                                                Qt.TextWordWrap, tag)
-                name_h = min(natural.height(), fm_name.lineSpacing() * 3)
-                name_rect = QRectF(x1 + 2, r.top() + 2, name_w, name_h)
-                if self.focus_overlay:
-                    qp.setPen(QColor(0, 0, 0, 180))
-                    qp.drawText(name_rect.translated(1, 1), Qt.TextWordWrap | Qt.AlignHCenter | Qt.AlignTop, tag)
-                    qp.setPen(QColor(CYAN if selected else INKT))
-                qp.drawText(name_rect, Qt.TextWordWrap | Qt.AlignHCenter | Qt.AlignTop, tag)
+                    name_h = min(natural.height(), fm_name.lineSpacing() * 3)
+                    name_rect = QRectF(x1 + 2, r.top() + 2, name_w, name_h)
+                    if self.focus_overlay:
+                        qp.setPen(QColor(0, 0, 0, 180))
+                        qp.drawText(name_rect.translated(1, 1), Qt.TextWordWrap | Qt.AlignHCenter | Qt.AlignTop, tag)
+                        qp.setPen(QColor(CYAN if selected else INKT))
+                    qp.drawText(name_rect, Qt.TextWordWrap | Qt.AlignHCenter | Qt.AlignTop, tag)
                 if lane.peaks is None:
                     continue
                 font_mw = QFont("DejaVu Sans Mono", 7, QFont.Bold)
