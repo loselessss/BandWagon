@@ -1,13 +1,14 @@
 """One export dialog shared by clipboard and image files."""
 import copy
 import json
+from statistics import median
 
 from PIL import Image
 from PyQt5.QtCore import Qt, QTimer, QRectF, QEvent
 from PyQt5.QtGui import QColor, QPainter, QKeySequence
 from PyQt5.QtWidgets import (
     QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
-    QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget, QShortcut,
+    QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget, QShortcut, QScrollArea,
 )
 
 from .dialogs import _dialog_style, _no_help_button
@@ -17,11 +18,14 @@ from .imaging import pil_to_pixmap, render_analysis_overlay
 
 
 DEFAULT_OPTIONS = dict(photo=True, border=True, bands=False, marker_mw=True, lane_mw=False, annotation=True,
-                       vertical_names=False, text_transparency=0, graphic_transparency=0, linked=True)
+                       vertical_names=False, text_transparency=0, graphic_transparency=0, linked=True,
+                       text_size=100)
 
 
 def render_export(source, lanes, options, font_scale=1.0, band_style='area'):
     """The preview and final export use the same rendering path."""
+    widths = [lane.x2-lane.x1+1 for lane in lanes if lane.kind != 'hidden']
+    relative_size = max(.65, min(8., median(widths)/(65*font_scale))) if widths else 1.
     return render_analysis_overlay(
         source, lanes, transparent_bg=not options["photo"], band_style=band_style,
         show_border=options["border"], show_marker_mw=options["marker_mw"],
@@ -30,7 +34,8 @@ def render_export(source, lanes, options, font_scale=1.0, band_style='area'):
         text_opacity=100 - options["text_transparency"],
         graphic_opacity=100 - options["graphic_transparency"],
         image_opacity=100 - options["graphic_transparency"], font_scale=font_scale,
-        vertical_names=options.get('vertical_names', False))
+        vertical_names=options.get('vertical_names', False),
+        text_scale=relative_size * options.get('text_size', 100) / 100)
 
 
 class ExportPreview(QWidget):
@@ -60,6 +65,9 @@ class ExportDialog(QDialog):
         self.setWindowTitle(tr("export_options_title"))
         self.setStyleSheet(_dialog_style())
         self.resize(720, 520)
+        self.setSizeGripEnabled(True)
+        self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
+        self.output = 'save' if saving else 'copy'
         self.settings = settings
         self._source = source
         self._lanes = lanes
@@ -69,8 +77,11 @@ class ExportDialog(QDialog):
             values = json.loads(settings.value("export/options", "{}"))
             for key, default in saved.items():
                 value = values.get(key, default)
-                saved[key] = (value if isinstance(value, bool) else default) if isinstance(default, bool) \
-                    else max(0, min(100, int(value)))
+                if isinstance(default, bool):
+                    saved[key] = value if isinstance(value, bool) else default
+                else:
+                    bounds = (50, 250) if key == 'text_size' else (0, 100)
+                    saved[key] = max(bounds[0], min(bounds[1], int(value)))
         except (ValueError, TypeError, AttributeError):
             pass
         if saved["linked"]:
@@ -107,6 +118,10 @@ class ExportDialog(QDialog):
             spin.setRange(0, 100); spin.setSuffix(" %"); spin.setValue(saved[key])
         form.addRow(tr("export_text_transparency"), self.text_alpha)
         form.addRow(tr("export_graphic_transparency"), self.graphic_alpha)
+        self.text_size = QSpinBox()
+        self.text_size.setRange(50, 250); self.text_size.setSuffix(' %')
+        self.text_size.setValue(saved['text_size'])
+        form.addRow(tr('export_text_size'), self.text_size)
         controls.addLayout(form)
         self.linked = QCheckBox(tr("export_link_transparency"))
         self.linked.setStyleSheet(parent._checkbox_css() if parent else "")
@@ -116,17 +131,35 @@ class ExportDialog(QDialog):
         controls.addWidget(transparency_hint)
         controls.addStretch()
         columns.addLayout(controls, 1)
-        self.preview = ExportPreview(); columns.addWidget(self.preview, 2)
+        preview_column = QVBoxLayout()
+        zoom_row = QHBoxLayout()
+        zoom_row.addWidget(QLabel(tr('export_preview_zoom')))
+        self.zoom = QSpinBox(); self.zoom.setRange(100, 400); self.zoom.setSingleStep(25)
+        self.zoom.setSuffix(' %')
+        zoom_row.addWidget(self.zoom); zoom_row.addStretch()
+        preview_column.addLayout(zoom_row)
+        self.preview = ExportPreview()
+        self.preview_scroll = QScrollArea(); self.preview_scroll.setWidgetResizable(True)
+        self.preview_scroll.setAlignment(Qt.AlignCenter)
+        self.preview_scroll.setWidget(self.preview)
+        self.preview_scroll.viewport().installEventFilter(self)
+        self.zoom.valueChanged.connect(self._resize_preview)
+        preview_column.addWidget(self.preview_scroll, 1)
+        columns.addLayout(preview_column, 2)
         root.addLayout(columns, 1)
         self.summary = QLabel(); self.summary.setWordWrap(True); root.addWidget(self.summary)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self.submit = buttons.button(QDialogButtonBox.Ok)
+        self.save_also = None
+        if not saving:
+            self.save_also = buttons.addButton(tr('export_save_file_action'), QDialogButtonBox.ActionRole)
+            self.save_also.clicked.connect(self._accept_save)
         self.submit.setText(tr("export_save_action" if saving else "export_copy_action"))
         if not saving:
             self.copy_shortcut = QShortcut(QKeySequence.Copy, self)
             self.copy_shortcut.setContext(Qt.WidgetWithChildrenShortcut)
             self.copy_shortcut.activated.connect(self.accept)
-            for spin in (self.text_alpha, self.graphic_alpha):
+            for spin in (self.text_alpha, self.graphic_alpha, self.text_size, self.zoom):
                 spin.lineEdit().installEventFilter(self)
         buttons.button(QDialogButtonBox.Cancel).setText(tr("btn_cancel"))
         buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject)
@@ -136,6 +169,7 @@ class ExportDialog(QDialog):
         for check in self.checks.values():
             check.toggled.connect(self.schedule_preview)
         self.vertical_names.toggled.connect(self.schedule_preview)
+        self.text_size.valueChanged.connect(self.schedule_preview)
         self.text_alpha.valueChanged.connect(lambda value: self._alpha_changed(self.graphic_alpha, value))
         self.graphic_alpha.valueChanged.connect(lambda value: self._alpha_changed(self.text_alpha, value))
         self.linked.toggled.connect(self._link_changed)
@@ -155,6 +189,9 @@ class ExportDialog(QDialog):
         self.refresh_preview()
 
     def eventFilter(self, obj, event):
+        if (hasattr(self, 'preview_scroll') and obj is self.preview_scroll.viewport()
+                and event.type() == QEvent.Resize):
+            self._resize_preview()
         if (hasattr(self, 'copy_shortcut') and event.type() in (QEvent.ShortcutOverride, QEvent.KeyPress)
                 and event.modifiers() == Qt.ControlModifier and event.key() == Qt.Key_C):
             event.accept()
@@ -166,7 +203,8 @@ class ExportDialog(QDialog):
     def options(self):
         return {**{key: check.isChecked() for key, check in self.checks.items()}, 'vertical_names': self.vertical_names.isChecked(),
                 "text_transparency": self.text_alpha.value(),
-                "graphic_transparency": self.graphic_alpha.value(), "linked": self.linked.isChecked()}
+                "graphic_transparency": self.graphic_alpha.value(), "linked": self.linked.isChecked(),
+                "text_size": self.text_size.value()}
 
     def _select_all(self):
         for check in self.checks.values():
@@ -190,9 +228,11 @@ class ExportDialog(QDialog):
         rendered = render_export(self.preview_source, self.preview_lanes, options,
                                  self.preview_scale, self.band_style)
         self.preview.pixmap = pil_to_pixmap(rendered)
+        self._resize_preview()
         self.preview.update()
         visible = rendered.getchannel("A").getbbox() is not None
         self.submit.setEnabled(visible)
+        if self.save_also is not None: self.save_also.setEnabled(visible)
         self.summary.setText(tr("export_preview_hint") if visible else tr("export_empty_hint"))
 
     def accept(self):
@@ -203,3 +243,16 @@ class ExportDialog(QDialog):
         self.settings.setValue("export/options", json.dumps({**self.options(), **self._unavailable_options}))
         self.settings.sync()
         super().accept()
+
+    def _accept_save(self):
+        self.output = 'save'
+        self.accept()
+
+    def _resize_preview(self, *_):
+        size = self.preview_scroll.maximumViewportSize()
+        if self.zoom.value() == 100 or self.preview.pixmap is None or size.isEmpty():
+            self.preview.setMinimumSize(240, 220)
+        else:
+            fit = self.preview.pixmap.size().scaled(size, Qt.KeepAspectRatio)
+            scale = self.zoom.value()/100
+            self.preview.setMinimumSize(max(240, round(fit.width()*scale)), max(220, round(fit.height()*scale)))

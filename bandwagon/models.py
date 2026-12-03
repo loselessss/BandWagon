@@ -101,6 +101,11 @@ class Lane:
         self.bsa_concentration = None
         self.bsa_load = None
         self.quant_peak_y = None
+        self.quant_load = None
+        self.quant_dilution = None
+        self.quant_group = ""
+        self.quant_traces = None
+        self.peak_baseline = 'linear'
         self.profile = None
         self.peaks = None
         self.peak_area = None       # 밴드별 면적(강도 적분)
@@ -137,6 +142,8 @@ class Lane:
             "marker_mw": list(self.marker_mw), "bsa_amount": self.bsa_amount,
             "bsa_concentration": self.bsa_concentration, "bsa_load": self.bsa_load,
             "quant_peak_y": self.quant_peak_y,
+            "quant_load": self.quant_load, "quant_dilution": self.quant_dilution,
+            "quant_group": self.quant_group,
         }
 
     @classmethod
@@ -144,14 +151,16 @@ class Lane:
         lane = cls(d["idx"], d["x1"], d["x2"])
         lane.name = d.get("name", lane.name)
         lane.kind = d.get("kind", "sample")
+        if lane.kind not in ('sample', 'marker', 'bsa', 'hidden'): lane.kind = 'sample'
         lane.marker_mw = list(d.get("marker_mw", []))
         lane.bsa_amount = float(d.get("bsa_amount", 0.0))
-        for key in ('bsa_concentration', 'bsa_load', 'quant_peak_y'):
+        for key in ('bsa_concentration', 'bsa_load', 'quant_peak_y', 'quant_load', 'quant_dilution'):
             setattr(lane, key, d.get(key))
+        lane.quant_group = str(d.get('quant_group') or '')
         return lane
 
     def analyze(self, gray_orig, prominence, distance, threshold_pct=40,
-                y_top=None, y_bot=None, smear_max_px=0):
+                y_top=None, y_bot=None, smear_max_px=0, baseline='linear', integration=None):
         """검출 좌표계의 그레이스케일에서 프로파일·밴드·임시 volume 계산.
         느리게 변하는 배경/넓은 번짐을 분리한 신호에서 피크와 경계를 찾고,
         편집이 있으면 호출자가 SourceQuantitation으로 원본 픽셀의
@@ -173,6 +182,9 @@ class Lane:
         strip = gray_orig[:, self.x1:self.x2 + 1].astype(float)
         width = strip.shape[1]                       # 레인 폭(px)
         self.profile = 255.0 - strip.mean(axis=1)    # 밴드가 어두울수록 높은 값
+        self.quant_traces = None
+        from .quantitation import band_baseline, integrate_peak, FIT_METHODS
+        self.peak_baseline = baseline
         H = len(self.profile)
         y0 = 0 if y_top is None else int(np.clip(y_top, 0, H - 1))
         y1 = (H - 1) if y_bot is None else int(np.clip(y_bot, y0, H - 1))
@@ -226,13 +238,6 @@ class Lane:
                 if prof[x] <= target:
                     r = x; break
             peak_bounds.append((l, r))
-            seg = self.profile[l:r + 1]
-            # 경계 두 점을 잇는 직선을 국소 배경으로 보고 차감
-            base = np.linspace(self.profile[l], self.profile[r], len(seg))
-            net = np.clip(seg - base, 0, None)
-            area = float(net.sum())                  # 세로 적분 (강도·px)
-            peak_area[i] = area
-            peak_volume[i] = area * width        # 레인 폭을 곱해 부피화
 
         # smear(폭 넓게 퍼진 피크) 자동 제외. smear_max_px=0(기본값)이면
         # 제외 없음(기존 동작과 동일). 경계 폭(l~r)이 이 값을 넘는지만
@@ -251,7 +256,17 @@ class Lane:
                 peak_bounds = [b for b, k in zip(peak_bounds, keep) if k]
 
         self.peaks = peaks
+        self.peak_bounds = peak_bounds
+        if integration and integration.method in FIT_METHODS:
+            self.quant_traces = [{} for _ in peaks]
+        for i, ((l, r), py) in enumerate(zip(peak_bounds, peaks)):
+            seg = self.profile[l:r+1]
+            base = band_baseline(seg, baseline)
+            trace = self.quant_traces[i] if self.quant_traces is not None else None
+            if trace is not None:
+                trace.update(signal=seg, baseline=base, populated=np.ones(len(seg), dtype=bool))
+            peak_area[i] = integrate_peak(seg, base, integration, peak=int(py)-l, trace=trace)
+            peak_volume[i] = peak_area[i]*width
         self.peak_area = peak_area
         self.peak_volume = peak_volume
-        self.peak_bounds = peak_bounds
         self.mw = []

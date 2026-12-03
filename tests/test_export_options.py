@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -11,11 +12,48 @@ from PyQt5.QtCore import QSettings, Qt, QTimer
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QDialog
 
+from bandwagon.app import Analyzer
 from bandwagon.export_dialog import DEFAULT_OPTIONS, ExportDialog, render_export
 from bandwagon.models import Lane
 
 
 class ExportOptionsTest(unittest.TestCase):
+    def test_text_size_zoom_and_save_button(self):
+        dialog = ExportDialog(self.source, self.lanes, self.settings)
+        try:
+            dialog.resize(850, 640); dialog.show(); QApplication.processEvents()
+            original = render_export(self.source, self.lanes, dialog.options())
+            dialog.text_size.setValue(175)
+            larger = render_export(self.source, self.lanes, dialog.options())
+            self.assertGreater(larger.height, original.height)
+            dialog.zoom.setValue(400)
+            self.assertGreater(dialog.preview.minimumWidth(), dialog.preview_scroll.viewport().width())
+            dialog.save_also.click()
+            self.assertEqual(dialog.output, 'save')
+            self.assertEqual(dialog.options()['text_size'], 175)
+        finally:
+            dialog.close()
+
+    def test_save_from_copy_window_uses_same_options_for_jpeg(self):
+        win = Analyzer()
+        try:
+            win._orig = self.source; win._after_load('original.png')
+            win.lanes = self.lanes
+            with tempfile.TemporaryDirectory() as folder:
+                dest = Path(folder) / 'gel.jpg'
+                options = dict(DEFAULT_OPTIONS, _save_to_file=True, text_size=150)
+                with patch.object(win, '_export_options', return_value=options), \
+                        patch('bandwagon.fileio.QFileDialog.getSaveFileName', return_value=(str(dest), 'JPEG (*.jpg *.jpeg)')), \
+                        patch('bandwagon.fileio.copy_pil_image_to_clipboard') as copied, \
+                        patch.object(win, '_add_recent_file'):
+                    win.copy_image()
+                copied.assert_not_called()
+                with Image.open(dest) as output:
+                    self.assertEqual((output.format, output.mode), ('JPEG', 'RGB'))
+                    self.assertEqual(output.width, self.source.width)
+        finally:
+            win._saved_snapshot = win._project_state_snapshot()
+            win.close()
     def test_vertical_names_render_in_separate_header(self):
         options = dict(DEFAULT_OPTIONS, vertical_names=True)
         vertical = render_export(self.source, self.lanes, options)

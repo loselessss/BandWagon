@@ -85,8 +85,8 @@ class MwReferenceTest(unittest.TestCase):
             for item in win.m_info.actions():
                 if not item.isSeparator() and item.menu() is not win.m_language:
                     self.assertIn(item, win.options_menu.actions())
-            self.assertIn('copy', win.ribbon_strips[3].buttons)
-            settings = [key for key in win.ribbon_strips[0].buttons if key in win.ribbon_tools]
+            self.assertIn('copy', win.ribbon_strips[0].buttons)
+            settings = [key for key in win.ribbon_strips[1].buttons if key in win.ribbon_tools]
             self.assertEqual(settings[:3], ['rotate', 'crop', 'bow'])
             self.assertNotIn('flip', win.ribbon_tools); self.assertNotIn('shear', win.ribbon_tools)
         finally: win.close()

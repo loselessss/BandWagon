@@ -328,6 +328,8 @@ class FileIOMixin:
                 "lane_xrange": self._lane_xrange(),
                 "distance": self.sp_dist.value(),
                 "band_threshold": self.sl_band_thresh.value(),
+                "peak_baseline": self.peak_integral_method.currentData(),
+                "peak_area_settings": self._capture_peak_area_settings(),
                 "smear_max_px": self.sp_smear.value(),
                 "vrange": list(self.gel.vrange) if self.gel.vrange else None,
             },
@@ -402,7 +404,10 @@ class FileIOMixin:
         dialog = ExportDialog(src, self.lanes, self._layout_settings, self, saving=saving,
                               analysis_available=available if not saving else True)
         try:
-            return dialog.options() if dialog.exec_() == QDialog.Accepted else None
+            if dialog.exec_() != QDialog.Accepted: return None
+            options = dialog.options()
+            if dialog.output == 'save' and not saving: options['_save_to_file'] = True
+            return options
         finally:
             dialog.deleteLater()
 
@@ -416,6 +421,9 @@ class FileIOMixin:
             return
         if getattr(self, '_analysis_stale', False) or not any(lane.peaks is not None for lane in self.lanes):
             options = {**options, 'bands': False, 'marker_mw': False, 'lane_mw': False}
+        if options.get('_save_to_file'):
+            self._save_result_image(src, options)
+            return
         out_img = render_export(src, self.lanes, options, band_style=self._band_display_style)
         copy_pil_image_to_clipboard(out_img, QApplication.clipboard())
         self.status.showMessage(tr("status_copied_to_clipboard"), 4000)
@@ -429,13 +437,27 @@ class FileIOMixin:
         options = self._export_options(src, saving=True)
         if options is None:
             return
+        self._save_result_image(src, options)
+
+    def _save_result_image(self, src, options):
         default_name = "gel_result.png" if options["photo"] else tr("default_filename_overlay_only")
         default_path = str(Path(self._last_dir) / default_name)
-        path, _ = QFileDialog.getSaveFileName(self, tr("toolbar_save_result"), default_path, "PNG (*.png);;TIFF (*.tif)")
+        path, selected_filter = QFileDialog.getSaveFileName(
+            self, tr("toolbar_save_result"), default_path, "PNG (*.png);;JPEG (*.jpg *.jpeg);;TIFF (*.tif)")
         if path:
+            if not Path(path).suffix:
+                path += {'JPEG': '.jpg', 'TIFF': '.tif'}.get(selected_filter.split(' ', 1)[0], '.png')
             self._last_dir = str(Path(path).parent)
             out_img = render_export(src, self.lanes, options, band_style=self._band_display_style)
-            out_img.save(path)
+            try:
+                if Path(path).suffix.lower() in ('.jpeg', '.jpg'):
+                    rgb = Image.alpha_composite(Image.new('RGBA', out_img.size, 'white'), out_img).convert('RGB')
+                    rgb.save(path, quality=95, subsampling=0)
+                else:
+                    out_img.save(path)
+            except (OSError, ValueError) as ex:
+                self.status.showMessage(tr('export_save_failed', error=ex), 8000)
+                return
             self._add_recent_file(path)
             self.status.showMessage(tr("status_saved", path=path))
 
@@ -488,6 +510,8 @@ class FileIOMixin:
                 "lane_xrange": self._lane_xrange(),
                 "distance": self.sp_dist.value(),
                 "band_threshold": self.sl_band_thresh.value(),
+                "peak_baseline": self.peak_integral_method.currentData(),
+                "peak_area_settings": self._capture_peak_area_settings(),
                 "smear_max_px": self.sp_smear.value(),
                 "vrange": list(self.gel.vrange) if self.gel.vrange else None,
             },
@@ -505,6 +529,7 @@ class FileIOMixin:
         return {
             'tool': self._active_tool,
             'stage': self.ribbon.currentIndex(),
+            'layout': 2,
             'selected_lane': self.lanes.index(selected) if selected in self.lanes else None,
             'marker_number': self.sp_marker_lane.value(),
             'marker_preset': self.marker_preset_combo.currentData(),
@@ -547,7 +572,9 @@ class FileIOMixin:
         if self._analysis_stale and tool in ('results', 'quant'): tool = 'marker'
         if tool == 'memo':
             stage = saved.get('stage', 0)
-            if isinstance(stage, int) and 0 <= stage < 4: self.ribbon.setCurrentIndex(stage)
+            if isinstance(stage, int) and 0 <= stage < 4:
+                if saved.get('layout') != 2: stage = min(3, stage+1)
+                self.ribbon.setCurrentIndex(stage)
         self._select_ribbon_tool(tool)
 
     def _prepare_output(self, allow_stale_copy=False):
@@ -719,6 +746,8 @@ class FileIOMixin:
                     "lane_xrange": ap.get('lane_xrange'),
                     "distance": ap.get("distance", 6),
                     "band_threshold": ap.get("band_threshold", 40),
+                    "peak_baseline": ap.get("peak_baseline", "linear"),
+                    "peak_area_settings": ap.get("peak_area_settings"),
                     "smear_max_px": ap.get("smear_max_px", 0),
                     "vrange": ap.get("vrange"),
                 },
@@ -808,11 +837,11 @@ class FileIOMixin:
             w = csv.writer(f)
             w.writerow(["Lane", "Type", "Band", "Y(px)", "Rf", "MW(kDa)", "Intensity", "RawIntDen"])
             for lane in self.lanes:
-                if lane.peaks is None: continue
+                if lane.kind == 'hidden' or lane.peaks is None: continue
                 kind = {"sample": "Sample", "marker": "Marker", "bsa": "BSA"}[lane.kind]
                 for j, py in enumerate(lane.peaks):
                     mw = lane.mw[j] if j < len(lane.mw) and lane.mw[j] is not None else ""
-                    inten = lane.peak_area[j] if lane.peak_area is not None else ""
+                    inten = lane.peak_area[j] if lane.peak_area is not None and np.isfinite(lane.peak_area[j]) else ""
                     vol = lane.peak_volume[j] if lane.peak_volume is not None else ""
                     w.writerow([lane.name, kind, j + 1, int(py), f"{py/H:.4f}", mw,
                                 f"{inten:.2f}" if inten != "" else "",

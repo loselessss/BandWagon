@@ -15,10 +15,10 @@ from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
     QLabel, QPushButton, QAction, QSizePolicy, QMessageBox, QSplitter,
     QStatusBar, QMenu, QTabWidget, QDialog, QDialogButtonBox,
-    QScrollArea, QToolButton,
+    QScrollArea, QToolButton, QAbstractSpinBox,
 )
 from PyQt5.QtCore import Qt, QTimer, QStandardPaths, QSettings, QByteArray, QEvent, QUrl
-from PyQt5.QtGui import QDesktopServices
+from PyQt5.QtGui import QDesktopServices, QKeySequence
 from . import i18n
 from .i18n import tr
 from .theme import *
@@ -417,6 +417,12 @@ class Analyzer(RibbonMixin, StyleMixin, GeometryMixin, LanesMixin, FileIOMixin, 
         for _fn, _label in tab_steps:
             self._splash_step(_label)
             _fn()
+        file_page = self._new_page()
+        file_layout = QVBoxLayout(file_page)
+        file_hint = QLabel(tr('workflow_file_tip')); file_hint.setWordWrap(True)
+        file_layout.addWidget(file_hint)
+        file_layout.addStretch()
+        self.tabs.addTab(file_page, tr('workflow_files'))
 
         self._splash_step(tr("splash_almost_done"))
         # 커브 위젯이 생성된 뒤에 연결 (탭 전환 시 커브 갱신)
@@ -436,6 +442,7 @@ class Analyzer(RibbonMixin, StyleMixin, GeometryMixin, LanesMixin, FileIOMixin, 
             for action in menu.actions():
                 if not action.shortcut().isEmpty(): self.addAction(action)
         self.menuBar().hide()
+        QApplication.instance().installEventFilter(self)
 
         split.setSizes([980, 360])
         saved_layout = self._layout_settings.value("layout/main_splitter")
@@ -674,6 +681,15 @@ class Analyzer(RibbonMixin, StyleMixin, GeometryMixin, LanesMixin, FileIOMixin, 
         self.canvas_mode_hint.setVisible(active)
 
     def eventFilter(self, obj, event):
+        if (event.type() in (QEvent.ShortcutOverride, QEvent.KeyPress)
+                and event.matches(QKeySequence.Copy)
+                and getattr(self, '_active_tool', None) in ('range', 'manual_lanes', 'lane_list')
+                and isinstance(obj, QWidget) and obj.window() is self):
+            if not (hasattr(obj, 'hasSelectedText') and obj.hasSelectedText()
+                    and not isinstance(obj.parent(), QAbstractSpinBox)):
+                event.accept()
+                if event.type() == QEvent.KeyPress: self.copy_image()
+                return True
         if obj in getattr(self, "_geometry_shortcut_widgets", ()) and event.type() in (
                 QEvent.ShortcutOverride, QEvent.KeyPress):
             if event.modifiers() == Qt.ControlModifier and event.key() in (Qt.Key_Z, Qt.Key_Y):
@@ -711,7 +727,9 @@ class Analyzer(RibbonMixin, StyleMixin, GeometryMixin, LanesMixin, FileIOMixin, 
 
     def _copy_current_context(self):
         fw = QApplication.focusWidget()
-        if fw in (getattr(self, 'result_table', None), getattr(self, 'lane_table', None)):
+        if getattr(self, '_active_tool', None) in ('range', 'manual_lanes', 'lane_list'):
+            self.copy_image()
+        elif fw in (getattr(self, 'result_table', None), getattr(self, 'lane_table', None)):
             self._copy_table_selection(fw)
         elif hasattr(fw, 'hasSelectedText') and fw.hasSelectedText() and hasattr(fw, 'copy'):
             fw.copy()
@@ -727,6 +745,7 @@ class Analyzer(RibbonMixin, StyleMixin, GeometryMixin, LanesMixin, FileIOMixin, 
         rng = ranges[0]
         lines = []
         for r in range(rng.topRow(), rng.bottomRow() + 1):
+            if table.isRowHidden(r): continue
             cells = []
             for c in range(rng.leftColumn(), rng.rightColumn() + 1):
                 it = table.item(r, c)

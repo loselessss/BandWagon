@@ -81,13 +81,17 @@ class WorkflowNavigationTest(unittest.TestCase):
                 self.assertEqual(detect.call_count, int(changed))
 
     def test_four_steps_connect_detection_marker_results_and_copy(self):
-        self.assertEqual(self.win.ribbon.currentIndex(), 0)
-        self.win.workflow_next.click()
         self.assertEqual(self.win.ribbon.currentIndex(), 1)
+        self.win.workflow_next.click()
+        self.assertEqual(self.win.ribbon.currentIndex(), 2)
+        self.assertEqual(self.win._active_tool, 'range')
+        self.win.workflow_next.click()
         self.assertEqual(self.win._active_tool, 'manual_lanes')
         with patch.object(self.win, 'run_analysis', wraps=self.win.run_analysis) as analyze:
             self.win._auto_lanes()
             analyze.assert_not_called()
+        self.win.workflow_next.click()
+        self.assertEqual(self.win._active_tool, 'lane_list')
         self.win.lane_table.item(0, 0).setText('Sample A')
         self.win.lane_table.item(1, 0).setText('Ladder')
         combo = self.win.lane_table.cellWidget(1, 1)
@@ -96,7 +100,7 @@ class WorkflowNavigationTest(unittest.TestCase):
             dialog.assert_not_called()
         self.assertTrue(all(lane.peaks is None for lane in self.win.lanes))
         self.win.workflow_next.click()
-        self.assertEqual(self.win.ribbon.currentIndex(), 2)
+        self.assertEqual(self.win.ribbon.currentIndex(), 3)
         self.assertEqual(self.win._active_tool, 'marker')
         presets = [{'name': 'Workflow ladder', 'mw': [100, 50, 25]}]
         with patch('bandwagon.lanes.load_marker_presets', return_value=presets):
@@ -114,7 +118,7 @@ class WorkflowNavigationTest(unittest.TestCase):
         self.assertEqual(self.win.workflow_hint.text(), tr('workflow_redetect_here'))
         self.win.btn_detect_bands.click()
         self.assertTrue(self.win.workflow_next.isEnabled())
-        self.assertEqual(self.win.ribbon.currentIndex(), 2)
+        self.assertEqual(self.win.ribbon.currentIndex(), 3)
         self.win.workflow_next.click()
         self.assertEqual(self.win.ribbon.currentIndex(), 3)
         self.assertEqual(self.win.result_table.rowCount(), 6)
@@ -184,22 +188,50 @@ class WorkflowNavigationTest(unittest.TestCase):
                 self.assertEqual(self.win.ribbon.currentIndex(), stage)
             self.assertEqual(options.call_count, 4)
 
-    def test_prepare_ctrl_c_works_from_ribbon_button_focus(self):
+    def test_files_ctrl_c_works_from_ribbon_button_focus(self):
         self.win.ribbon.setCurrentIndex(0)
         self.win.show(); self.win.activateWindow(); self.app.processEvents()
-        button = self.win.ribbon_strips[0].buttons['prepare_copy']
+        button = self.win.ribbon_strips[0].buttons['copy']
         button.setFocus(); self.app.processEvents()
         with patch.object(self.win, 'copy_image') as copy:
             QTest.keyClick(button, Qt.Key_C, Qt.ControlModifier)
             copy.assert_called_once()
         self.assertEqual(self.win.ribbon.currentIndex(), 0)
 
-    def test_prepare_ribbon_copies_image_without_leaving_prepare(self):
+    def test_files_ribbon_copies_image_without_leaving_files(self):
         self.win.ribbon.setCurrentIndex(0)
         with patch.object(self.win, '_export_options', return_value=None) as options:
-            self.win.ribbon_strips[0].buttons['prepare_copy'].click()
+            self.win.ribbon_strips[0].buttons['copy'].click()
         options.assert_called_once()
         self.assertEqual(self.win.ribbon.currentIndex(), 0)
+
+    def test_lane_stage_ctrl_c_opens_image_options_even_with_table_focus(self):
+        self.win._select_ribbon_tool('manual_lanes'); self.win._auto_lanes()
+        self.win._select_ribbon_tool('lane_list')
+        self.win.show(); self.win.activateWindow(); self.app.processEvents()
+        table = self.win.lane_table
+        table.selectRow(0); table.setFocus()
+        with patch.object(self.win, '_export_options', return_value=None) as options:
+            QTest.keyClick(table, Qt.Key_C, Qt.ControlModifier)
+            options.assert_called_once()
+
+    def test_result_tabs_and_hidden_lane_do_not_duplicate_results(self):
+        w = self.win
+        w._select_ribbon_tool('manual_lanes'); w._auto_lanes()
+        self.assertTrue(w.run_analysis())
+        w._select_ribbon_tool('results')
+        self.assertEqual(w.result_lane_tabs.count(), 3)
+        self.assertEqual(w.result_table.rowCount(), 6)
+        w.result_lane_tabs.setCurrentIndex(2)
+        self.assertEqual([r for r in range(6) if not w.result_table.isRowHidden(r)], [3,4,5])
+        w._select_ribbon_tool('lane_list')
+        w.lane_table.cellWidget(1, 1).activated[int].emit(3)
+        self.assertEqual(w.lanes[1].kind, 'hidden')
+        self.assertEqual(w.result_lane_tabs.count(), 2)
+        self.assertEqual(w.result_table.rowCount(), 3)
+        w._undo()
+        self.assertEqual(w.result_lane_tabs.count(), 3)
+        self.assertEqual(w.result_table.rowCount(), 6)
 
     def test_gel_does_not_show_inherited_tooltips(self):
         from PyQt5.QtCore import QEvent
@@ -218,10 +250,10 @@ class WorkflowNavigationTest(unittest.TestCase):
         self.win.gel.selected_lane = lane
         before = [item.to_dict() for item in self.win.lanes]
         self.win.band_settings_toggle.setChecked(True)
-        for stage in (1, 3, 0, 2):
+        for stage in (1, 0, 2, 3):
             self.win.ribbon.setCurrentIndex(stage)
             self.assertIs(self.win.gel.selected_lane, lane)
-            if stage == 2: self.assertEqual(self.win.marker_lane_combo.currentIndex(), 1)
+            if stage == 3: self.assertEqual(self.win.marker_lane_combo.currentIndex(), 1)
         self.assertTrue(self.win.band_settings_toggle.isChecked())
         self.assertEqual([item.to_dict() for item in self.win.lanes], before)
         self.assertIn(lane.name, self.win.selected_lane_summary.text())
@@ -253,9 +285,9 @@ class WorkflowNavigationTest(unittest.TestCase):
         self.win.gel.crop_rect = (10, 20, 140, 150)
         self.win.gel._crop_fresh = False
         clicked = self.choose_pending('btn_cancel')
-        self.win.ribbon.setCurrentIndex(1)
+        self.win.ribbon.setCurrentIndex(2)
         self.assertTrue(clicked)
-        self.assertEqual(self.win.ribbon.currentIndex(), 0)
+        self.assertEqual(self.win.ribbon.currentIndex(), 1)
         self.assertEqual(self.win._active_tool, 'crop')
         self.assertEqual(self.win.gel.crop_rect, (10, 20, 140, 150))
         self.assertEqual(self.win._orig.size, (160, 160))
@@ -265,13 +297,13 @@ class WorkflowNavigationTest(unittest.TestCase):
         self.win._select_ribbon_tool('crop')
         rect = (10, 20, 140, 150)
         self.win.gel.crop_rect = rect; self.win.gel._crop_fresh = False
-        self.win.ribbon_strips[0].buttons['crop'].click()
+        self.win.ribbon_strips[1].buttons['crop'].click()
         self.assertEqual(self.win.gel.crop_rect, rect)
         self.win._cancel_crop()
         self.win._select_ribbon_tool('bow'); self.win._reference_bow()
         editor = self.win._inline_curve
         editor.points[2] = (80, 50)
-        self.win.ribbon_strips[0].buttons['bow'].click()
+        self.win.ribbon_strips[1].buttons['bow'].click()
         self.assertIs(self.win._inline_curve, editor)
         self.assertFalse(self.win._edit_ops)
 
@@ -279,7 +311,7 @@ class WorkflowNavigationTest(unittest.TestCase):
         self.win.memo_action.trigger()
         self.win.memo_edit.setPlainText('Workflow notes')
         self.assertEqual(self.win._active_tool, 'memo')
-        self.win.ribbon.tabBarClicked.emit(0)
+        self.win.ribbon.tabBarClicked.emit(1)
         self.assertEqual(self.win._active_tool, 'rotate')
         self.win.memo_action.trigger()
         self.assertEqual(self.win.memo_edit.toPlainText(), 'Workflow notes')
@@ -289,9 +321,9 @@ class WorkflowNavigationTest(unittest.TestCase):
         self.win.gel.crop_rect = (10, 20, 140, 150)
         self.win.gel._crop_fresh = False
         clicked = self.choose_pending('workflow_apply_continue')
-        self.win.ribbon.setCurrentIndex(1)
+        self.win.ribbon.setCurrentIndex(2)
         self.assertTrue(clicked)
-        self.assertEqual(self.win.ribbon.currentIndex(), 1)
+        self.assertEqual(self.win.ribbon.currentIndex(), 2)
         self.assertEqual(self.win._orig.size, (130, 130))
         self.win._undo()
         self.assertEqual(self.win._orig.size, (160, 160))
@@ -303,7 +335,7 @@ class WorkflowNavigationTest(unittest.TestCase):
         self.win._inline_curve.points[2] = (80, 50)
         self.win._inline_curve.preview()
         clicked = self.choose_pending('workflow_discard_continue')
-        self.win.ribbon.setCurrentIndex(1)
+        self.win.ribbon.setCurrentIndex(2)
         self.assertTrue(clicked)
         self.assertIsNone(self.win._inline_curve)
         self.assertEqual(self.win._orig.tobytes(), before)

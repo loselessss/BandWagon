@@ -10,6 +10,7 @@ import io
 import os
 import struct
 import time
+from functools import lru_cache
 
 import numpy as np
 from PIL import Image, ImageOps, ImageDraw, ImageFont
@@ -109,7 +110,17 @@ def _rgba_to_dibv5(img):
     return header + pixels
 
 
-def _set_windows_clipboard_image(img):
+def _rgb_to_dib(img):
+    """24-bit, padded BI_RGB fallback for apps that cannot read PNG or DIBV5."""
+    rgba = img.convert('RGBA')
+    rgb = Image.alpha_composite(Image.new('RGBA', rgba.size, 'white'), rgba).convert('RGB')
+    stride = (rgb.width*3 + 3) & ~3
+    pixels = rgb.tobytes('raw', 'BGR', stride, -1)
+    return struct.pack('<IiiHHIIiiII', 40, rgb.width, rgb.height, 1, 24,
+                       0, len(pixels), 0, 0, 0, 0) + pixels
+
+
+def _set_windows_clipboard_image(img, owner):
     """CF_DIBV5와 PNG를 Windows 시스템 클립보드에 직접 넣는다."""
     import ctypes
     from ctypes import wintypes
@@ -157,11 +168,11 @@ def _set_windows_clipboard_image(img):
     opened = False
     try:
         dibv5_handle = _alloc(dib_data)
-        dib_handle = _alloc(dib_data)
+        dib_handle = _alloc(_rgb_to_dib(rgba))
         png_handle = _alloc(png_buffer.getvalue())
 
         for _ in range(10):
-            if user32.OpenClipboard(None):
+            if user32.OpenClipboard(owner):
                 opened = True
                 break
             time.sleep(0.01)
@@ -175,9 +186,8 @@ def _set_windows_clipboard_image(img):
             raise OSError(ctypes.get_last_error(), "SetClipboardData(CF_DIBV5) failed")
         dibv5_handle = None  # 성공하면 메모리 소유권이 시스템으로 넘어간다.
 
-        # Windows가 자동 합성한 CF_DIB는 알파 마스크를 빼 버린다. 일부 앱이
-        # CF_DIBV5보다 CF_DIB를 먼저 고르므로 이 포맷에도 V5 헤더를 직접
-        # 넣어 어느 비트맵 경로를 선택해도 같은 알파 정보를 받게 한다.
+        # CF_DIB consumers get a standards-compatible RGB bitmap, not a V5
+        # header with alpha they may misread. PNG and DIBV5 retain transparency.
         if not user32.SetClipboardData(8, dib_handle):
             raise OSError(ctypes.get_last_error(), "SetClipboardData(CF_DIB) failed")
         dib_handle = None
@@ -200,9 +210,30 @@ def _set_windows_clipboard_image(img):
 def copy_pil_image_to_clipboard(img, clipboard):
     """플랫폼에 맞는 방식으로 PIL 이미지를 시스템 클립보드에 복사한다."""
     if os.name == "nt":
-        _set_windows_clipboard_image(img)
-    else:
-        clipboard.setMimeData(pil_to_clipboard_mime(img))
+        from PyQt5.QtWidgets import QApplication
+        window = QApplication.activeWindow()
+        if window is not None:
+            try:
+                _set_windows_clipboard_image(img, int(window.winId()))
+                return
+            except OSError:
+                pass
+    clipboard.setMimeData(pil_to_clipboard_mime(img))
+
+
+@lru_cache(maxsize=192)
+def _export_font(size, wide=False):
+    names = ['DejaVuSans-Bold.ttf', 'Arial.ttf']
+    if os.name == 'nt':
+        directory = os.path.join(os.environ.get('WINDIR', r'C:\Windows'), 'Fonts')
+        windows = [os.path.join(directory, name) for name in ('malgunbd.ttf', 'arialbd.ttf')]
+        names = windows + names if wide else names + windows
+    for name in names:
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    return ImageFont.load_default(size=size)
 
 
 def downscale_for_preview(img, canvas_w, canvas_h, margin=1.5):
@@ -235,7 +266,7 @@ def render_analysis_overlay(base_img, lanes, band_style="area", transparent_bg=F
                             show_border=True, show_marker_mw=True, show_annotation=True,
                             show_bands=True, mw_marker_only=False, text_opacity=100,
                             graphic_opacity=100, image_opacity=100, font_scale=1.0,
-                            show_lane_mw=None, vertical_names=False):
+                            show_lane_mw=None, vertical_names=False, text_scale=1.0):
     """base_img 위에 레인 경계·검출 밴드·MW 라벨을 그려 합성한 새 이미지를
     반환한다(화면 캡처가 아니라 원본 좌표 기준으로 직접 그림 — 저장 해상도가
     화면 크기에 좌우되지 않음).
@@ -256,6 +287,8 @@ def render_analysis_overlay(base_img, lanes, band_style="area", transparent_bg=F
     3-패스로 그린다: 레인 박스/밴드선 → 레인 이름(헤더) → MW 라벨. 밴드보다
     레인 박스를 먼저 그려야 다음 레인 박스가 이전 레인 글자를 안 덮는다."""
     W, H = base_img.size
+    lanes = [lane for lane in lanes if lane.kind != 'hidden']
+    type_scale = max(.01, font_scale * text_scale)
     def px(value):
         return max(1, round(value * font_scale))
     measure = ImageDraw.Draw(Image.new("RGB", (1, 1)))
@@ -263,25 +296,17 @@ def render_analysis_overlay(base_img, lanes, band_style="area", transparent_bg=F
     def _font_to_fit(text, max_width, base_size=14, min_size=7):
         """텍스트가 max_width(px) 안에 들어가는 가장 큰 폰트 크기를 찾는다.
         레인 폭이 좁아 제목이 옆 레인을 침범하는 가독성 문제를 막기 위함."""
-        base_size = max(1, round(base_size * font_scale))
-        min_size = max(1, round(min_size * font_scale))
+        base_size = max(1, round(base_size * type_scale))
+        min_size = max(1, round(min_size * type_scale))
         size = base_size
-        while size > min_size:
-            try:
-                f = ImageFont.truetype("DejaVuSans-Bold.ttf", size)
-            except Exception:
-                return ImageFont.load_default(), len(text) * size * 0.6
+        wide = any(ord(ch) >= 0x3000 for ch in text)
+        while True:
+            f = _export_font(size, wide)
             bbox = measure.textbbox((0, 0), text, font=f)
             w = bbox[2] - bbox[0]
-            if w <= max_width:
+            if w <= max_width or size <= min_size:
                 return f, w
             size -= 1
-        try:
-            f = ImageFont.truetype("DejaVuSans-Bold.ttf", min_size)
-            bbox = measure.textbbox((0, 0), text, font=f)
-            return f, bbox[2] - bbox[0]
-        except Exception:
-            return ImageFont.load_default(), len(text) * min_size * 0.6
 
     def _wrap_lines(text, font, max_width, max_lines=3):
         """단어 단위로 줄바꿈해 최대 max_lines줄까지만 반환한다(그 이상은
@@ -301,14 +326,6 @@ def render_analysis_overlay(base_img, lanes, band_style="area", transparent_bg=F
         if cur:
             lines.append(cur)
         return lines[:max_lines]
-
-    try:
-        font_small = ImageFont.truetype("DejaVuSansMono-Bold.ttf", max(1, round(11 * font_scale)))
-    except Exception:
-        try:
-            font_small = ImageFont.truetype("DejaVuSansMono.ttf", 11)
-        except Exception:
-            font_small = ImageFont.load_default()
 
     # ── 헤더 높이 계산: 모든 레인 이름 중 가장 많이 줄바꿈된 것 기준 ──
     lane_labels = []  # (lane, lines, font, line_h)
@@ -411,7 +428,7 @@ def render_analysis_overlay(base_img, lanes, band_style="area", transparent_bg=F
             continue
         lane_w = max(1, lane.x2 - lane.x1)
         bounds = lane.peak_bounds if lane.peak_bounds else None
-        last_ty = header_h - px(12)   # 같은 레인 라벨 겹침 방지(직전 라벨 y 추적)
+        last_bottom = header_h
         for j, py in enumerate(lane.peaks):
             py = int(py) + header_h
             if band_style == "line" or not bounds:
@@ -421,18 +438,17 @@ def render_analysis_overlay(base_img, lanes, band_style="area", transparent_bg=F
             if (not marker_and_border_only or lane.kind == "marker") and j < len(lane.mw) \
                     and lane.mw[j] is not None and lane.mw[j] > 0:
                 txt = f"{lane.mw[j]:.1f}"
+                font_small, _ = _font_to_fit(txt, max(1, lane_w-px(3)), base_size=11, min_size=3)
                 # 밴드 영역 위(상단 경계선보다 살짝 위)에 투명 배경으로, 흰 글자+검은
                 # 외곽선을 입혀 어떤 배경색(밴드의 진한 파란색 등) 위에서도 또렷하게
                 # 보이게 함. 옆으로 빼지 않으므로 인접 레인과 안 겹친다.
                 bbox = draw.textbbox((0, 0), txt, font=font_small)
                 tw = bbox[2] - bbox[0]
                 tx = lane.x1 + (lane_w - tw) / 2  # 레인 폭 중앙에 배치
-                ty = top - bbox[3] - px(2)             # 밴드 영역 위쪽 경계선 바로 위
-                if ty < last_ty + px(12):             # 너무 가까우면 아래로 밀어 겹침 방지
-                    ty = last_ty + px(12)
-                last_ty = ty
+                ty = max(top - bbox[3] - px(2), last_bottom-bbox[1])
+                last_bottom = ty + bbox[3] + px(2)
                 draw.text((tx, ty), txt, font=font_small,
-                          fill=_col((255, 255, 255)), stroke_width=px(2), stroke_fill=_col((0, 0, 0)))
+                          fill=_col((255, 255, 255)), stroke_width=max(1, round(font_small.size/8)), stroke_fill=_col((0, 0, 0)))
     text_layer.putalpha(text_layer.getchannel("A").point(
         lambda a: round(a * max(0, min(100, text_opacity)) / 100)))
     return Image.alpha_composite(img, text_layer)

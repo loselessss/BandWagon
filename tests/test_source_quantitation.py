@@ -17,6 +17,13 @@ from bandwagon.recovery import RecoveryWriter
 
 
 class SourceQuantitationTest(unittest.TestCase):
+    def test_integration_baseline_changes_net_area_but_not_raw_int_den(self):
+        gray = np.tile(np.array([245, 195, 165, 220, 215], dtype=np.uint8)[:,None], (1, 6))
+        context = SourceQuantitation(gray, [])
+        values = [context.measure(1, 4, 0, 4, raw=True, baseline=method)
+                  for method in ('linear', 'mean', 'minimum')]
+        self.assertEqual([area for area, _ in values], [110., 125., 185.])
+        self.assertTrue(all(raw == gray[:,1:5].sum() for _, raw in values))
     def test_raw_int_den_matches_inclusive_roi_even_after_display_inversion(self):
         gray = np.arange(48, dtype=np.uint8).reshape(6, 8)
         for ops in ([], [('invert_colors', {})]):

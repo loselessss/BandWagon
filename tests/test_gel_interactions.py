@@ -182,6 +182,8 @@ class GelInteractionsTest(unittest.TestCase):
         win = Analyzer()
         try:
             self.assertIs(win.chk_guides.parentWidget(), win.correction_tabs.widget(0).widget())
+            self.assertFalse(win.gel.show_guides)
+            win._select_ribbon_tool('rotate')
             self.assertTrue(win.gel.show_guides)
             win._select_ribbon_tool('curve')
             self.assertFalse(win.gel.show_guides)
@@ -258,6 +260,7 @@ class GelInteractionsTest(unittest.TestCase):
                 self.assertIsInstance(dialog, ExportDialog)
                 dialog.checks["photo"].setChecked(False)
                 dialog.checks["annotation"].setChecked(False)
+                dialog.checks["marker_mw"].setChecked(True)
                 return ExportDialog.Accepted
 
             with patch.object(ExportDialog, "exec_", choose_marker_overlay):
@@ -336,7 +339,7 @@ class GelInteractionsTest(unittest.TestCase):
             win._refresh_results()
             win.show()
             self.app.processEvents()
-            win.tabs.setCurrentIndex(1)
+            win._select_ribbon_tool('marker')
             for style, band_index in (("area", 0), ("line", 1)):
                 win.gel.band_display_style = style
                 y = 40 if band_index == 0 else 70

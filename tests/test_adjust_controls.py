@@ -58,9 +58,9 @@ class AdjustControlsTest(unittest.TestCase):
 
     def click(self, key):
         if key == "btn_invert_colors":
-            self.win.ribbon.setCurrentIndex(0)
-            button = self.win.ribbon_strips[0].buttons['invert']
-            self.win.ribbon_strips[0].scroll.ensureWidgetVisible(button)
+            self.win.ribbon.setCurrentIndex(1)
+            button = self.win.ribbon_strips[1].buttons['invert']
+            self.win.ribbon_strips[1].scroll.ensureWidgetVisible(button)
         else:
             button = next(b for b in self.win.findChildren(QPushButton) if b.text() == tr(key))
             for name, (_, group) in self.win.correct_tools.items():
@@ -107,7 +107,7 @@ class AdjustControlsTest(unittest.TestCase):
 
     def test_crop_ribbon_includes_warp_and_enter_uses_selected_operation(self):
         self.win._select_ribbon_tool('crop')
-        self.assertNotIn('warp', self.win.ribbon_strips[0].buttons)
+        self.assertNotIn('warp', self.win.ribbon_strips[1].buttons)
         crop_group = self.win.correct_tools['crop'][1]
         self.assertFalse(self.win.btn_corner.isVisibleTo(crop_group))
         self.assertTrue(self.win.chk_warp_curve.isVisibleTo(crop_group))
@@ -153,7 +153,7 @@ class AdjustControlsTest(unittest.TestCase):
 
     def test_invert_is_immediate_and_keeps_current_settings(self):
         self.win._select_ribbon_tool('brightness')
-        button = self.win.ribbon_strips[0].buttons['invert']
+        button = self.win.ribbon_strips[1].buttons['invert']
         self.assertFalse(button.isCheckable())
         self.assertEqual(button.toolTip(), tr('invert_hint'))
         self.assertNotIn('invert', self.win.ribbon_tools)
@@ -243,7 +243,7 @@ class AdjustControlsTest(unittest.TestCase):
         editor.points[2] = (900, editor.baseline - 30)
         editor.preview()
         with patch.object(self.win, '_confirm_tool_change', side_effect=lambda: (editor.apply() or True)):
-            self.win.ribbon_strips[0].buttons['brightness'].click()
+            self.win.ribbon_strips[1].buttons['brightness'].click()
         self.assertIsNone(self.win._inline_curve)
         self.assertEqual(self.win._active_tool, 'brightness')
         self.assertEqual(self.win._edit_ops[-1][0], 'reference_bow')
@@ -272,7 +272,7 @@ class AdjustControlsTest(unittest.TestCase):
         self.win._select_ribbon_tool('crop')
         self.win._select_ribbon_tool('manual_lanes')
         self.assertEqual(self.win.gel.mode, 'lane')
-        self.assertTrue(self.win.lane_table.isVisible())
+        self.assertFalse(self.win.lane_table.isVisible())
         self.assertFalse(self.win.sp_prom.isVisible())
         self.win._select_ribbon_tool('range')
         self.assertFalse(self.win.btn_lane.isChecked())
@@ -284,11 +284,11 @@ class AdjustControlsTest(unittest.TestCase):
         self.win._inline_curve.points[2] = (900, 300)
         editor = self.win._inline_curve
         with patch.object(self.win, '_confirm_tool_change', side_effect=lambda: (editor.apply() or True)):
-            self.win.ribbon.setCurrentIndex(1)
+            self.win.ribbon.setCurrentIndex(2)
         self.assertIsNone(self.win._inline_curve)
         self.assertEqual(self.win._edit_ops[-1][0], 'reference_bow')
-        self.assertEqual(self.win.ribbon.currentIndex(), 1)
-        self.win.ribbon.setCurrentIndex(0)
+        self.assertEqual(self.win.ribbon.currentIndex(), 2)
+        self.win.ribbon.setCurrentIndex(1)
         self.assertEqual(self.win._active_tool, 'bow')
 
     def test_copy_shortcut_path_uses_committed_full_resolution_preview(self):

@@ -105,6 +105,6 @@ class RecentFilesTest(unittest.TestCase):
                 patch('bandwagon.fileio.QFileDialog.getSaveFileName',
                       return_value=(str(path), 'PNG (*.png)')), \
                 patch('PIL.Image.Image.save', side_effect=OSError('disk full')):
-            with self.assertRaises(OSError):
-                self.win.save_image()
+            self.win.save_image()
+            self.assertIn('disk full', self.win.status.currentMessage())
         self.assertEqual(_load_recent_files(), [])

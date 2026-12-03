@@ -129,6 +129,86 @@ class WorkflowPhase2Test(unittest.TestCase):
         self.assertIsNone(self.win.std_view._xy)
         self.assertEqual(self.win.std_label.text(), tr('quant_nonpositive'))
 
+    def test_peak_area_options_persist_and_do_not_change_detection_or_raw_signal(self):
+        w = self.win
+        before = [(l.peaks.copy(), l.peak_volume.copy()) for l in w.lanes]
+        w.peak_area_method.setCurrentIndex(w.peak_area_method.findData('lorentzian'))
+        w.peak_fit_loss.setCurrentIndex(w.peak_fit_loss.findData('soft_l1'))
+        w.peak_fit_spins['center_shift'].setValue(2.5)
+        w.peak_fit_spins['max_width'].setValue(8)
+        w.peak_fit_spins['robust_percent'].setValue(14)
+        self.assertTrue(w._analysis_stale)
+        self.assertTrue(w.run_analysis())
+        for lane, (peaks, raw) in zip(w.lanes, before):
+            np.testing.assert_array_equal(lane.peaks, peaks)
+            np.testing.assert_array_equal(lane.peak_volume, raw)
+        settings = w._capture_peak_area_settings()
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder) / 'fit.bandwagon')
+            self.assertTrue(w._write_project_file(path))
+            w.peak_area_method.setCurrentIndex(0)
+            self.assertTrue(w.open_project(path))
+        self.assertEqual(w._capture_peak_area_settings(), settings)
+
+    def test_canvas_bsa_review_requires_confirmation_and_excludes_unconfirmed_sample(self):
+        w = self.win
+        self.assign_bsa(0, 2); self.assign_bsa(1, 1)
+        for lane in w.lanes:
+            lane.quant_peak_y = None
+        w._commit_lanes()
+        w._select_ribbon_tool('quant')
+        w._on_gel_band_selected(w.lanes[0], 0)
+        self.assertEqual(len(w._quant_candidates), 2)
+        self.assertEqual(len(w.gel.quant_candidates), 2)
+        self.assertEqual(w.std_label.text(), tr('quant_review_pending'))
+        self.assertIsNotNone(w.profile._quant_band)
+        self.assertIsNone(w.lanes[0].quant_peak_y)
+        w.quant_confirm.click()
+        self.assertTrue(all(l.quant_peak_y == l.peaks[0] for l in w.lanes[:2]))
+        self.assertIsNotNone(w.std_view._xy)
+        sample = w.lanes[2]
+        sample.peaks = sample.peaks[:1]
+        sample.peak_area = sample.peak_area[:1]
+        self.assertIsNone(w._selected_volume(sample))
+        self.assertEqual(w._quant_band_state(sample), 'quant_single_candidate')
+        sample.peaks = np.array([])
+        self.assertEqual(w._quant_band_state(sample), 'quant_no_band')
+
+    def test_legacy_standard_retains_mass_without_inventing_inputs(self):
+        w = self.win
+        lane = w.lanes[0]
+        lane.kind = 'bsa'; lane.bsa_amount = 10
+        w._commit_lanes()
+        w.quant_lane_combo.setCurrentIndex(0)
+        self.assertEqual(w.quant_amount.value(), 10)
+        self.assertEqual(w.bsa_concentration.text(), tr('quant_unrecorded'))
+        self.assertEqual(w.bsa_load.text(), tr('quant_unrecorded'))
+        self.assertFalse(w.quant_apply.isEnabled())
+
+    def test_quant_review_fits_at_minimum_window_size(self):
+        w = self.win
+        w.lanes[0].name = 'Concentrated sample with a long name ' * 4
+        w._select_ribbon_tool('quant')
+        w.resize(900, 620); w.show()
+        self.app.processEvents()
+        scroll = w.tabs.currentWidget()
+        self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
+        self.assertLessEqual(w.quant_review.width(), scroll.viewport().width())
+
+    def test_sample_stock_result_requires_explicit_inputs(self):
+        w = self.win
+        self.assign_bsa(0, 2); self.assign_bsa(1, 1)
+        for lane, value in zip(w.lanes, (210., 110., 160.)):
+            lane.peak_area = np.full(len(lane.peaks), value)
+        w.quant_lane_combo.setCurrentIndex(2)
+        w.quant_load.setValue(5)
+        w._save_quant_sample_inputs()
+        self.assertNotIn('mg/mL', w.std_label.text())
+        w.quant_dilution.setValue(10); w.quant_group.setText('SEC')
+        w._save_quant_sample_inputs()
+        self.assertIn(tr('quant_stock_conc', conc=3), w.std_label.text())
+        self.assertEqual(Lane.from_dict(w.lanes[2].to_dict()).quant_group, 'SEC')
+
     def test_zero_amount_blank_standard_remains_supported(self):
         self.assign_bsa(0, 1); self.assign_bsa(1, 0)
         self.assertEqual(self.win.lanes[1].bsa_amount, 0)

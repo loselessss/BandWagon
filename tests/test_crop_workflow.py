@@ -57,9 +57,9 @@ class CropWorkflowTest(unittest.TestCase):
         self.win.ribbon.setCurrentIndex(0)
         with patch.object(self.win, '_read_clipboard_image', return_value=self.source.copy()):
             self.win.ribbon_strips[0].buttons['paste'].click()
-        self.assertEqual(self.win.ribbon.currentIndex(), 0)
+        self.assertEqual(self.win.ribbon.currentIndex(), 1)
         self.assertEqual(self.win._active_tool, 'rotate')
-        self.assertTrue(self.win.ribbon_strips[0].buttons['rotate'].isChecked())
+        self.assertTrue(self.win.ribbon_strips[1].buttons['rotate'].isChecked())
         self.assertEqual(self.win.settings_title.text(), tr('tool_orientation'))
         self.assertTrue(self.win.rot_spin.isVisible())
 

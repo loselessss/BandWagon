@@ -1127,6 +1127,8 @@ class GeometryMixin:
                 "lane_xrange": self._lane_xrange(),
                 "distance": self.sp_dist.value(),
                 "band_threshold": self.sl_band_thresh.value(),
+                "peak_baseline": self.peak_integral_method.currentData(),
+                "peak_area_settings": self._capture_peak_area_settings(),
                 "smear_max_px": self.sp_smear.value(),
                 "vrange": list(self.gel.vrange) if self.gel.vrange else None,
             },
@@ -1149,7 +1151,8 @@ class GeometryMixin:
         self._finish_memo_group()
         self._memo_commit_timer.stop()
         source = self.sender()
-        if source in (self.sp_prom, self.sp_dist, self.sl_band_thresh, self.sl_smear):
+        if source in (self.sp_prom, self.sp_dist, self.sl_band_thresh, self.sl_smear, self.peak_integral_method,
+                      self.peak_area_method, self.peak_fit_loss, *self.peak_fit_spins.values()):
             self._mark_analysis_stale()
         snapshot = self._current_document_snapshot()
         if self._document_group_source is source \
@@ -1223,6 +1226,8 @@ class GeometryMixin:
                 self.sp_lane_left.setValue(int(xrange[0])); self.sp_lane_right.setValue(int(xrange[1]))
             self.sp_dist.setValue(int(ap.get("distance", 6)))
             self.sl_band_thresh.setValue(int(ap.get("band_threshold", 40)))
+            self.peak_integral_method.setCurrentIndex(max(0, self.peak_integral_method.findData(ap.get('peak_baseline'))))
+            self._restore_peak_area_settings(ap.get('peak_area_settings'))
             self.sp_smear.setValue(int(ap.get("smear_max_px", 0)))
             vrange = ap.get("vrange")
             self.gel.vrange = (

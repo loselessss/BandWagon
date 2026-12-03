@@ -9,11 +9,12 @@ _replay_history)에 함께 기록된다 — _commit_lanes()가 "lanes" 연산을
 기록하고, _apply_lanes_snapshot()이 _replay_history()의 호출을 받아
 복원을 책임진다(자세한 내용은 geometry.py의 _GEOMETRY_OPS 주석 참고)."""
 import numpy as np
+from dataclasses import asdict
 from PyQt5.QtWidgets import (
     QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView,
     QInputDialog, QLabel, QPushButton, QSpinBox, QTableWidget,
     QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QScrollArea, QToolButton,
-    QStyledItemDelegate, QLineEdit, QSizePolicy, QListView, QDoubleSpinBox, QSlider,
+    QStyledItemDelegate, QLineEdit, QSizePolicy, QListView, QDoubleSpinBox, QSlider, QTabBar,
 )
 from PyQt5.QtCore import Qt, QTimer, QEvent, QSize, pyqtSignal
 
@@ -27,14 +28,16 @@ from .widgets import StdCurveView, FineSlider
 from .checkbox import TickCheckBox
 from .dialogs import MarkerDialog, MarkerPresetManager, _dialog_style, _no_help_button
 from .presets import load_marker_presets, save_marker_presets
+from .quantitation import AREA_METHODS, BASELINE_METHODS, FIT_METHODS, PeakAreaSettings
 
+LANE_KINDS = ('sample', 'marker', 'bsa', 'hidden')
 
 class LaneKindCombo(QComboBox):
-    """Fit all three lane types, including popup padding and larger fonts."""
+    """Fit all lane types, including popup padding and larger fonts."""
     def __init__(self):
         super().__init__()
         self.setView(QListView())
-        self.setMaxVisibleItems(3)
+        self.setMaxVisibleItems(4)
 
     def showPopup(self):
         view = self.view()
@@ -289,6 +292,48 @@ class LanesMixin:
             label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
             control.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
             basic_form.addRow(label, control)
+        self.peak_integral_method = QComboBox()
+        self.peak_integral_method.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.peak_integral_method.setMinimumContentsLength(12)
+        for method in BASELINE_METHODS:
+            self.peak_integral_method.addItem(tr('peak_baseline_' + method), method)
+        self.peak_integral_method.currentIndexChanged.connect(self._on_document_value_changed)
+        basic_form.addRow(tr('peak_integration'), self.peak_integral_method)
+        self.peak_area_method = QComboBox()
+        self.peak_area_method.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.peak_area_method.setMinimumContentsLength(12)
+        for method in AREA_METHODS:
+            self.peak_area_method.addItem(tr('peak_area_' + method), method)
+        basic_form.addRow(tr('peak_area_method'), self.peak_area_method)
+        self.peak_fit_box = QGroupBox(tr('peak_fit_options'))
+        fit_form = QFormLayout(self.peak_fit_box); fit_form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        self.peak_fit_form = fit_form
+        self.peak_fit_spins = {}
+        defaults = PeakAreaSettings()
+        for key, low, high, step in (('center_shift', 0, 100, .5), ('min_width', .5, 1000, .5),
+                                     ('max_width', 0, 10000, .5), ('min_r2', 0, 1, .05),
+                                     ('robust_percent', 1, 100, 1), ('mix_percent', -1, 100, 1)):
+            spin = QDoubleSpinBox()
+            spin.setDecimals(3 if key == 'min_r2' else 0 if key.endswith('_percent') else 1)
+            spin.setRange(low, high); spin.setSingleStep(step); spin.setValue(getattr(defaults, key))
+            if key != 'min_r2': spin.setSuffix(' %' if key.endswith('_percent') else ' px')
+            if key == 'max_width': spin.setSpecialValueText(tr('peak_fit_auto_width'))
+            if key == 'center_shift': spin.setSpecialValueText(tr('peak_fit_fixed_center'))
+            if key == 'mix_percent': spin.setSpecialValueText(tr('peak_fit_auto_mix'))
+            self.peak_fit_spins[key] = spin
+            fit_form.addRow(tr('peak_fit_' + key), spin)
+            spin.valueChanged.connect(self._on_document_value_changed)
+            spin.editingFinished.connect(self._commit_document_state)
+        self.peak_fit_loss = QComboBox()
+        self.peak_fit_loss.addItem(tr('peak_fit_linear'), 'linear')
+        self.peak_fit_loss.addItem(tr('peak_fit_soft_l1'), 'soft_l1')
+        fit_form.addRow(tr('peak_fit_loss'), self.peak_fit_loss)
+        basic_form.addRow(self.peak_fit_box)
+        self.peak_fit_loss.currentIndexChanged.connect(self._on_document_value_changed)
+        self.peak_area_method.currentIndexChanged.connect(self._update_peak_fit_controls)
+        self.peak_fit_loss.currentIndexChanged.connect(self._update_peak_fit_controls)
+        self.peak_area_method.currentIndexChanged.connect(self._on_document_value_changed)
+        self.peak_fit_box.hide()
 
         # 밴드 경계(=정량 적분 범위) 임계값 — '피크 높이의 N%까지 떨어지는
         # 지점을 경계로 본다'. find_peaks의 left/right_bases(인접 피크
@@ -459,7 +504,7 @@ class LanesMixin:
         self.lane_style_toggle.setVisible(show_detection)
         self.lane_style_wrap.setVisible(show_detection and self.lane_style_toggle.isChecked())
         self.band_detect_wrap.setVisible(show_detection)
-        has_table = name in ('manual_lanes', 'lane_list', 'marker')
+        has_table = name == 'lane_list'
         self.lane_table.setColumnHidden(1, show_detection)
         self.lane_table.setColumnHidden(2, show_detection)
         self.lane_table.setVisible(has_table)
@@ -476,6 +521,29 @@ class LanesMixin:
 
     def _lane_xrange(self):
         return [self.sp_lane_left.value(), self.sp_lane_right.value()] if self.chk_lane_xrange.isChecked() else None
+
+    def _peak_area_settings(self):
+        return PeakAreaSettings(method=self.peak_area_method.currentData(), loss=self.peak_fit_loss.currentData(),
+                                **{k: s.value() for k, s in self.peak_fit_spins.items()})
+
+    def _update_peak_fit_controls(self, *_):
+        method = self.peak_area_method.currentData()
+        self.peak_fit_box.setVisible(method in FIT_METHODS)
+        for key, visible in (('robust_percent', self.peak_fit_loss.currentData() == 'soft_l1'),
+                             ('mix_percent', method == 'pseudo_voigt')):
+            spin = self.peak_fit_spins[key]
+            self.peak_fit_form.labelForField(spin).setVisible(visible)
+            spin.setVisible(visible)
+
+    def _capture_peak_area_settings(self):
+        return asdict(self._peak_area_settings())
+
+    def _restore_peak_area_settings(self, saved):
+        settings = PeakAreaSettings.from_dict(saved)
+        self.peak_area_method.setCurrentIndex(AREA_METHODS.index(settings.method))
+        self.peak_fit_loss.setCurrentIndex(self.peak_fit_loss.findData(settings.loss))
+        for key, spin in self.peak_fit_spins.items():
+            spin.setValue(getattr(settings, key))
 
     def _on_lane_xrange_changed(self, *_):
         self._update_lane_xrange_preview()
@@ -630,12 +698,12 @@ class LanesMixin:
                 self._select_ribbon_tool('manual_lanes')
             return
         combo = self.lane_table.cellWidget(row, 1)
-        if self.ribbon.currentIndex() == 1 and self.lanes[row].peaks is not None and not self._analysis_stale:
+        if self.ribbon.currentIndex() == 2 and self.lanes[row].peaks is not None and not self._analysis_stale:
             self._resolve_prepared_marker_here()
             return
         combo.setCurrentIndex(1)
         self._set_lane_kind(self.lanes[row], 1, combo)
-        if self.lanes[row].kind == 'marker' and self.ribbon.currentIndex() != 1:
+        if self.lanes[row].kind == 'marker' and self.ribbon.currentIndex() != 2:
             self._prepared_marker_pending = False
 
     def _build_tab_analysis(self):
@@ -659,6 +727,13 @@ class LanesMixin:
         self.chk_mw_extrapolate.setToolTip(tr('mw_extrapolate_tip'))
         self.chk_mw_extrapolate.toggled.connect(self._on_mw_extrapolate)
         v.addWidget(self.chk_mw_extrapolate)
+        self.result_lane_tabs = QTabBar()
+        self.result_lane_tabs.setUsesScrollButtons(True)
+        self.result_lane_tabs.setExpanding(False)
+        self.result_lane_tabs.setElideMode(Qt.ElideRight)
+        self.result_lane_tabs.addTab(tr('result_all_lanes'))
+        self.result_lane_tabs.currentChanged.connect(self._filter_result_rows)
+        v.addWidget(self.result_lane_tabs)
         self.result_table = ResultTable(0, 5)
         self.result_table.setHorizontalHeaderLabels([tr("result_col_sample"), tr("col_band"), tr("result_col_mw"), tr("col_intensity"), tr("col_volume")])
         self.result_table.verticalHeader().setVisible(False)
@@ -683,7 +758,9 @@ class LanesMixin:
         self.analysis_tab = self.tabs.widget(self.tabs.count() - 1)
 
     def _build_tab_std(self):
-        page = self._new_page(); v = QVBoxLayout(page); v.setContentsMargins(10, 10, 10, 10); v.setSpacing(8)
+        page = self._new_page()
+        v = QVBoxLayout(page); v.setContentsMargins(10, 10, 10, 10); v.setSpacing(8)
+        self._quant_candidates = {}
         self.quant_lane_combo = QComboBox(); self.quant_lane_combo.setStyleSheet(self._combo_css())
         self.quant_lane_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.quant_lane_combo.setMinimumContentsLength(8)
@@ -691,37 +768,87 @@ class LanesMixin:
         self.quant_lane_combo.currentIndexChanged.connect(self._on_quant_lane_changed)
         v.addWidget(self.quant_lane_combo)
         self.quant_method = QComboBox()
+        self.quant_method.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.quant_method.setMinimumContentsLength(12)
         self.quant_method.addItem(tr('quant_peak_area'), 'peak_area')
         self.quant_method.addItem('ImageJ Measure · RawIntDen', 'raw')
         v.addWidget(self.quant_method)
         self.quant_method.currentIndexChanged.connect(self._on_document_value_changed)
         self.quant_method.currentIndexChanged.connect(lambda _: self._compute_std())
+        self.quant_review = QTableWidget(0, 4)
+        self.quant_review.setHorizontalHeaderLabels([tr(k) for k in
+            ('quant_review_lane', 'quant_review_status', 'quant_review_mw', 'quant_review_signal')])
+        self.quant_review.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.quant_review.verticalHeader().hide()
+        self.quant_review.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.quant_review.setSelectionBehavior(QTableWidget.SelectRows)
+        self.quant_review.setSelectionMode(QTableWidget.SingleSelection)
+        self.quant_review.setMinimumHeight(172)
+        self.quant_review.cellClicked.connect(self._focus_quant_row)
+        v.addWidget(self.quant_review)
+        self.quant_confirm = QPushButton(tr('quant_confirm'))
+        self.quant_confirm.setStyleSheet(self._btn_accent_css())
+        self.quant_confirm.clicked.connect(self._confirm_quant_candidates)
+        self.quant_confirm.setEnabled(False)
+        self.quant_cancel_review = QPushButton(tr('quant_cancel_review'))
+        self.quant_cancel_review.clicked.connect(self._cancel_quant_candidates)
+        self.quant_cancel_review.setEnabled(False)
+        actions = QHBoxLayout()
+        actions.addWidget(self.quant_confirm, 1)
+        actions.addWidget(self.quant_cancel_review)
+        v.addLayout(actions)
         self.quant_band = QComboBox()
+        self.quant_band.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.quant_band.setMinimumContentsLength(12)
         v.addWidget(self.quant_band)
         self.quant_band.activated[int].connect(self._choose_quant_band)
-        form = QFormLayout()
+        self.quant_band_details = QLabel(); self.quant_band_details.setWordWrap(True)
+        v.addWidget(self.quant_band_details)
+        form = QFormLayout(); form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         self.bsa_concentration = QDoubleSpinBox()
         self.bsa_load = QDoubleSpinBox()
         for spin, label in ((self.bsa_concentration, 'BSA (mg/mL)'), (self.bsa_load, 'V (µL)')):
-            spin.setDecimals(4); spin.setRange(0, 10000); spin.setValue(1)
+            spin.setDecimals(4); spin.setRange(-1, 10000); spin.setSpecialValueText(tr('quant_unrecorded'))
+            spin.setValue(-1)
             form.addRow(label, spin)
             spin.valueChanged.connect(self._refresh_bsa_amount)
         v.addLayout(form)
-        row = QHBoxLayout()
         self.quant_amount = QDoubleSpinBox(); self.quant_amount.setRange(0, 100000000)
         self.quant_amount.setDecimals(8); self.quant_amount.setValue(1)
         self.quant_amount.setReadOnly(True)
         self.quant_amount.setSuffix(' μg'); self.quant_amount.setStyleSheet(self._spin_css())
-        self.quant_amount.setToolTip(tr('quant_amount_tip')); row.addWidget(self.quant_amount, 1)
+        self.quant_amount.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.quant_amount.setToolTip(tr('quant_amount_tip'))
+        form.addRow(tr('quant_mass'), self.quant_amount)
         self.quant_apply = QPushButton(tr('quant_assign')); self.quant_apply.setStyleSheet(self._btn_css())
         self.quant_apply.setToolTip(tr('quant_assign_tip'))
-        self.quant_apply.clicked.connect(lambda: self._set_quant_standard(True)); row.addWidget(self.quant_apply)
-        v.addLayout(row)
+        self.quant_apply.clicked.connect(lambda: self._set_quant_standard(True)); v.addWidget(self.quant_apply)
         self.quant_remove = QPushButton(tr('quant_remove')); self.quant_remove.setStyleSheet(self._btn_css())
         self.quant_remove.setToolTip(tr('quant_remove_tip'))
         self.quant_remove.clicked.connect(lambda: self._set_quant_standard(False)); v.addWidget(self.quant_remove)
+        self.quant_sample_box = QGroupBox(tr('quant_sample_inputs'))
+        self.quant_sample_box.setCheckable(True); self.quant_sample_box.setChecked(False)
+        sample_body = QWidget(self.quant_sample_box)
+        sample_form = QFormLayout(sample_body); sample_form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        self.quant_load = QDoubleSpinBox(); self.quant_load.setDecimals(4)
+        self.quant_load.setRange(0, 10000); self.quant_load.setSpecialValueText(tr('quant_unrecorded'))
+        self.quant_dilution = QDoubleSpinBox(); self.quant_dilution.setDecimals(4)
+        self.quant_dilution.setRange(0, 1000000); self.quant_dilution.setSpecialValueText(tr('quant_unrecorded'))
+        self.quant_group = QLineEdit()
+        self.quant_group.setPlaceholderText(tr('quant_group_hint'))
+        sample_form.addRow(tr('quant_sample_load'), self.quant_load)
+        sample_form.addRow(tr('quant_sample_dilution'), self.quant_dilution)
+        sample_form.addRow(tr('quant_sample_group'), self.quant_group)
+        save_sample = QPushButton(tr('quant_save_sample'))
+        save_sample.clicked.connect(self._save_quant_sample_inputs)
+        sample_form.addRow(save_sample)
+        QVBoxLayout(self.quant_sample_box).addWidget(sample_body)
+        sample_body.hide()
+        self.quant_sample_box.toggled.connect(sample_body.setVisible)
+        v.addWidget(self.quant_sample_box)
         self.std_view = StdCurveView(); v.addWidget(self.std_view, 1)
         self.std_label = QLabel(tr("std_label_placeholder"))
+        self.std_label.setTextFormat(Qt.PlainText)
         self.std_label.setStyleSheet(f"color:{MUTE};font-size:11px;"); self.std_label.setWordWrap(True)
         self.std_label.setAlignment(Qt.AlignCenter)
         v.addWidget(self.std_label)
@@ -731,7 +858,8 @@ class LanesMixin:
         if not hasattr(self, 'quant_lane_combo'): return
         selected = self.gel.selected_lane
         index = self.lanes.index(selected) if selected in self.lanes else self.quant_lane_combo.currentIndex()
-        signature = [(lane.name, lane.kind, lane.bsa_amount) for lane in self.lanes]
+        signature = [(lane.name, lane.kind, lane.bsa_amount, lane.bsa_concentration, lane.bsa_load,
+                      lane.quant_load, lane.quant_dilution, lane.quant_group) for lane in self.lanes]
         changed = signature != getattr(self, '_quant_lane_signature', None)
         if changed:
             self.quant_lane_combo.blockSignals(True)
@@ -750,48 +878,209 @@ class LanesMixin:
         self._sync_band_choice(lane)
         if lane is not None and (changed or selection_changed):
             self._load_bsa_inputs(lane)
+            self._load_quant_sample_inputs(lane)
         self.quant_lane_combo.setEnabled(bool(self.lanes))
-        self.quant_amount.setEnabled(lane is not None and lane.kind != 'marker')
-        self.quant_apply.setEnabled(lane is not None and lane.kind != 'marker')
+        self.quant_amount.setEnabled(lane is not None and lane.kind in ('sample', 'bsa'))
+        self._refresh_bsa_amount()
         self.quant_remove.setEnabled(lane is not None and lane.kind == 'bsa')
+        self.quant_sample_box.setVisible(lane is not None and lane.kind == 'sample')
+        self._sync_quant_preview(lane)
 
     def _load_bsa_inputs(self, lane):
         for spin, value in ((self.bsa_concentration, lane.bsa_concentration), (self.bsa_load, lane.bsa_load)):
-            default = lane.bsa_amount if spin is self.bsa_concentration and lane.kind == 'bsa' else 1
-            spin.blockSignals(True); spin.setValue(default if value is None else value); spin.blockSignals(False)
+            spin.blockSignals(True); spin.setValue(-1 if value is None else value); spin.blockSignals(False)
         self._refresh_bsa_amount()
 
     def _refresh_bsa_amount(self):
-        self.quant_amount.setValue(self.bsa_concentration.value() * self.bsa_load.value())
+        if not hasattr(self, 'quant_apply'): return
+        row = self.quant_lane_combo.currentIndex()
+        lane = self.lanes[row] if 0 <= row < len(self.lanes) else None
+        ready = self.bsa_concentration.value() >= 0 and self.bsa_load.value() > 0
+        self.quant_amount.setValue(self.bsa_concentration.value() * self.bsa_load.value() if ready
+                                   else lane.bsa_amount if lane is not None and lane.kind == 'bsa' else 0)
+        self.quant_apply.setEnabled(ready and lane is not None and lane.kind in ('sample', 'bsa'))
+
+    def _load_quant_sample_inputs(self, lane):
+        self.quant_load.setValue(lane.quant_load or 0)
+        self.quant_dilution.setValue(lane.quant_dilution or 0)
+        self.quant_group.setText(lane.quant_group)
+
+    def _save_quant_sample_inputs(self):
+        row = self.quant_lane_combo.currentIndex()
+        if not 0 <= row < len(self.lanes) or self.lanes[row].kind != 'sample': return
+        lane = self.lanes[row]
+        dilution = self.quant_dilution.value()
+        if 0 < dilution < 1:
+            self.status.showMessage(tr('quant_invalid_dilution')); return
+        lane.quant_load = self.quant_load.value() or None
+        lane.quant_dilution = dilution or None
+        lane.quant_group = self.quant_group.text().strip()
+        self._commit_lanes()
+        self._compute_std()
 
     def _sync_band_choice(self, lane):
         self.quant_band.clear()
-        self.quant_band.addItem(tr('quant_pick_band'), None)
+        state = self._quant_band_state(lane)
+        self.quant_band.addItem(tr(state), None)
+        self.quant_band.setEnabled(bool(lane is not None and lane.kind in ('sample', 'bsa') and
+                                       lane.peaks is not None and len(lane.peaks) and
+                                       not getattr(self, '_analysis_stale', False)))
         if lane is None or lane.peaks is None: return
         for i, y in enumerate(lane.peaks):
-            self.quant_band.addItem(f'#{i+1} · y={int(y)} px', int(y))
-        self.quant_band.setCurrentIndex(max(0, self.quant_band.findData(lane.quant_peak_y)) if lane.quant_peak_y is not None else int(len(lane.peaks)==1))
+            self.quant_band.addItem(f'#{i+1} · {self._quant_mw_text(lane, i)} · y={int(y)} px', int(y))
+        selected_y = self._quant_candidates.get(lane, lane.quant_peak_y)
+        self.quant_band.setCurrentIndex(max(0, self.quant_band.findData(selected_y)) if selected_y is not None else 0)
 
     def _choose_quant_band(self, index):
         row = self.quant_lane_combo.currentIndex()
-        if not 0 <= row < len(self.lanes): return
-        self.lanes[row].quant_peak_y = self.quant_band.itemData(index)
+        if not 0 <= row < len(self.lanes) or getattr(self, '_analysis_stale', False): return
+        lane = self.lanes[row]
+        if lane.kind not in ('sample', 'bsa'): return
+        y = self.quant_band.itemData(index)
+        if self._quant_candidates:
+            if y is None: self._quant_candidates.pop(lane, None)
+            else: self._quant_candidates[lane] = y
+            self._compute_std()
+            return
+        lane.quant_peak_y = y
         self._commit_lanes()
         self._compute_std()
+
+    @staticmethod
+    def _quant_band_index(lane, y):
+        if y is None or lane.peaks is None: return None
+        matches = np.flatnonzero(np.asarray(lane.peaks) == y)
+        return int(matches[0]) if len(matches) == 1 else None
+
+    @staticmethod
+    def _quant_mw_text(lane, index):
+        mw = lane.mw[index] if index < len(lane.mw) else None
+        return '—' if mw is None else f'{mw:.1f} kDa'
+
+    def _quant_band_state(self, lane):
+        if lane is None or lane.kind == 'marker': return 'quant_pick_band'
+        if lane.kind == 'hidden': return 'lane_kind_hidden'
+        if getattr(self, '_analysis_stale', False): return 'workflow_stale_hint'
+        if lane.peaks is None or not len(lane.peaks): return 'quant_no_band'
+        if lane in self._quant_candidates: return 'quant_candidate'
+        if self._quant_band_index(lane, lane.quant_peak_y) is not None: return 'quant_confirmed'
+        if len(lane.peaks) == 1: return 'quant_single_candidate'
+        return 'quant_pick_band'
+
+    def _stage_quant_band(self, lane, index):
+        if (getattr(self, '_analysis_stale', False) or lane not in self.lanes or lane.kind not in ('sample', 'bsa')
+                or lane.peaks is None or not 0 <= index < len(lane.peaks)):
+            return
+        y = int(lane.peaks[index])
+        if lane.kind == 'bsa':
+            anchor_mw = lane.mw[index] if index < len(lane.mw) else None
+            for other in self.lanes:
+                if (other is lane or other in self._quant_candidates or other.kind != 'bsa'
+                        or other.peaks is None or not len(other.peaks)
+                        or self._quant_band_index(other, other.quant_peak_y) is not None):
+                    continue
+                if anchor_mw and any(mw and mw > 0 for mw in other.mw):
+                    options = [(abs(np.log(mw / anchor_mw)), i) for i, mw in enumerate(other.mw)
+                               if mw and mw > 0 and i < len(other.peaks)]
+                    if not options: continue
+                    distance, nearest = min(options)
+                    if distance > np.log(1.10): continue
+                else:
+                    distances = np.abs(other.peaks - y)
+                    nearest = int(np.argmin(distances))
+                    if distances[nearest] > max(3, len(lane.profile) * .03): continue
+                self._quant_candidates[other] = int(other.peaks[nearest])
+        self._quant_candidates[lane] = y
+        self.gel.selected_lane = lane
+        self._on_gel_lane_selected(lane)
+        self._compute_std()
+
+    def _confirm_quant_candidates(self):
+        if getattr(self, '_analysis_stale', False): return
+        confirmed = False
+        for lane, y in self._quant_candidates.items():
+            if lane in self.lanes and lane.kind != 'marker' and self._quant_band_index(lane, y) is not None:
+                lane.quant_peak_y = y
+                confirmed = True
+        self._quant_candidates.clear()
+        if confirmed: self._commit_lanes()
+        self._compute_std()
+
+    def _cancel_quant_candidates(self):
+        self._quant_candidates.clear()
+        self._compute_std()
+
+    def _focus_quant_row(self, row, *_):
+        item = self.quant_review.item(row, 0)
+        lane = item.data(Qt.UserRole) if item else None
+        if lane in self.lanes:
+            self.gel.selected_lane = lane
+            self._on_gel_lane_selected(lane)
+
+    def _refresh_quant_review(self):
+        table = self.quant_review
+        table.setRowCount(0)
+        for lane in sorted((l for l in self.lanes if l.kind in ('sample','bsa')), key=lambda l: l.kind != 'bsa'):
+            row = table.rowCount(); table.insertRow(row)
+            name = f'{lane.name}\n{lane.bsa_amount:g} µg' if lane.kind == 'bsa' else lane.name
+            table.setRowHeight(row, 42 if lane.kind == 'bsa' else 30)
+            i = self._quant_preview_index(lane)
+            vals = lane.peak_volume if self.quant_method.currentData() == 'raw' else lane.peak_area
+            cells = (name, tr(self._quant_band_state(lane)), '—' if i is None else self._quant_mw_text(lane, i),
+                     '—' if i is None or vals is None or i >= len(vals) or not np.isfinite(vals[i]) else f'{vals[i]:.1f}')
+            for c, value in enumerate(cells):
+                item = QTableWidgetItem(value)
+                if c == 0:
+                    item.setToolTip(value)
+                    item.setData(Qt.UserRole, lane)
+                table.setItem(row, c, item)
+            if lane is self.gel.selected_lane: table.selectRow(row)
+        self.quant_confirm.setEnabled(bool(self._quant_candidates) and not getattr(self, '_analysis_stale', False))
+        self.quant_cancel_review.setEnabled(bool(self._quant_candidates))
+        index = self.quant_lane_combo.currentIndex()
+        lane = self.lanes[index] if 0 <= index < len(self.lanes) else None
+        self._sync_band_choice(lane)
+        self._sync_quant_preview(lane)
+
+    def _quant_preview_index(self, lane):
+        if getattr(self, '_analysis_stale', False) or lane.peaks is None: return None
+        index = self._quant_band_index(lane, self._quant_candidates.get(lane, lane.quant_peak_y))
+        return 0 if index is None and len(lane.peaks) == 1 else index
+
+    def _sync_quant_preview(self, lane):
+        tool = getattr(self, '_active_tool', None)
+        if tool != 'quant':
+            self.gel.quant_candidates = set()
+            self.profile.set_quant_band(self.gel.selected_band
+                                       if tool == 'results' and not getattr(self, '_analysis_stale', False) else None)
+            return
+        self.gel.quant_candidates = {(l, i) for l, y in self._quant_candidates.items()
+                                     if l in self.lanes and (i := self._quant_band_index(l, y)) is not None}
+        i = self._quant_preview_index(lane) if lane is not None and lane.kind in ('sample', 'bsa') else None
+        self.gel.selected_band = (lane, i) if i is not None else None
+        self.gel.update()
+        self.profile.set_quant_band(self.gel.selected_band if self.quant_method.currentData() != 'raw' else None)
+        if lane is None:
+            self.quant_band_details.clear(); return
+        text = tr('quant_review_details', status=tr(self._quant_band_state(lane)), width=lane.x2-lane.x1+1)
+        if i is not None and lane.peak_bounds is not None and i < len(lane.peak_bounds):
+            top, bottom = lane.peak_bounds[i]
+            text += ' · ' + tr('quant_review_region', top=top, bottom=bottom)
+            if self.quant_method.currentData() == 'peak_area' and lane.peak_area is not None and not np.isfinite(lane.peak_area[i]):
+                text += ' · ' + tr('peak_fit_failed')
+        self.quant_band_details.setText(text)
 
     def _selected_volume(self, lane):
         values = lane.peak_volume if self.quant_method.currentData() == 'raw' else lane.peak_area
         if lane.peaks is None or values is None or len(values) != len(lane.peaks): return None
-        if lane.quant_peak_y is None:
-            return float(values[0]) if len(values)==1 else None
-        if lane.peaks is None: return None
-        matches = np.flatnonzero(np.asarray(lane.peaks) == lane.quant_peak_y)
-        return float(values[matches[0]]) if len(matches)==1 else None
+        index = self._quant_band_index(lane, lane.quant_peak_y)
+        return float(values[index]) if index is not None and np.isfinite(values[index]) else None
 
     def _on_quant_lane_changed(self, index):
         if 0 <= index < len(self.lanes):
             self._on_gel_lane_selected(self.lanes[index])
             self._load_bsa_inputs(self.lanes[index])
+            self._load_quant_sample_inputs(self.lanes[index])
             self._sync_band_choice(self.lanes[index])
             self.gel.update()
 
@@ -799,7 +1088,8 @@ class LanesMixin:
         index = self.quant_lane_combo.currentIndex()
         if not 0 <= index < len(self.lanes): return
         lane = self.lanes[index]
-        if lane.kind == 'marker': return  # Never silently discard MW calibration.
+        if lane.kind not in ('sample', 'bsa'): return
+        if enabled and (self.bsa_concentration.value() < 0 or self.bsa_load.value() <= 0): return
         lane.kind = 'bsa' if enabled else 'sample'
         if enabled:
             lane.bsa_concentration = self.bsa_concentration.value()
@@ -856,6 +1146,7 @@ class LanesMixin:
         중 확인: peaks가 None이 되고 레인 객체 자체가 새로 바뀜)."""
         if not hasattr(self, "lane_table"):
             return   # UI가 아직 만들어지기 전(이론상 도달 안 함) 방어
+        self._quant_candidates.clear()
         dicts = snapshot["lanes"] if snapshot is not None else self._lanes_pristine
         old_by_geom = {(l.x1, l.x2): l for l in self.lanes}
         new_lanes = []
@@ -869,6 +1160,8 @@ class LanesMixin:
                 lane.peak_volume = old.peak_volume
                 lane.peak_prom = old.peak_prom
                 lane.peak_bounds = old.peak_bounds
+                lane.quant_traces = old.quant_traces
+                lane.peak_baseline = old.peak_baseline
                 lane.n_smear = old.n_smear
                 lane.mw = old.mw
             new_lanes.append(lane)
@@ -916,6 +1209,7 @@ class LanesMixin:
             lane.peak_volume = None
             lane.peak_prom = None
             lane.peak_bounds = None
+            lane.quant_traces = None
             lane.mw = []
         self.gel.set_lanes(self.lanes)
         self.profile.set_lanes([])
@@ -1055,6 +1349,9 @@ class LanesMixin:
             lane.bsa_amount = saved.get('bsa_amount', 0)
             lane.bsa_concentration = saved.get('bsa_concentration')
             lane.bsa_load = saved.get('bsa_load')
+            lane.quant_load = saved.get('quant_load')
+            lane.quant_dilution = saved.get('quant_dilution')
+            lane.quant_group = saved.get('quant_group', '')
         self._commit_lanes()   # 자동 검출 전체를 되돌리기 한 단계로 기록
         self.status.showMessage(tr("status_auto_lane_done", n=len(spans)))
         # Band extraction follows naming/type assignment in stage three.
@@ -1237,6 +1534,7 @@ class LanesMixin:
         됨 — _replay_history의 _GEOMETRY_OPS 리셋 규칙이 이미 같은 효과를
         재현한다). 사용자가 직접 누르는 '레인 전체 삭제' 버튼은
         _on_clear_lanes_clicked가 처리한다."""
+        self._quant_candidates.clear()
         self.lanes = []
         if hasattr(self, 'marker_preset_combo') and self.marker_preset_combo.currentData() is not None:
             self._prepared_marker_pending = True
@@ -1268,11 +1566,11 @@ class LanesMixin:
             item = QTableWidgetItem(lane.name); item.setForeground(lane.color)
             item.setToolTip(lane.name)
             self.lane_table.setItem(r, 0, item)
-            combo = LaneKindCombo(); combo.addItems([tr("lane_kind_sample"), tr("lane_kind_marker"), tr("lane_kind_bsa")])
+            combo = LaneKindCombo(); combo.addItems([tr('lane_kind_' + kind) for kind in LANE_KINDS])
             combo.setStyleSheet(self._combo_css() + 'QComboBox{padding:2px 4px;padding-right:24px;combobox-popup:0;}'
                                'QComboBox QAbstractItemView{padding:0px;}'
                                'QComboBox QAbstractItemView::item{padding:4px 6px;}')
-            combo.setCurrentIndex({"sample": 0, "marker": 1, "bsa": 2}[lane.kind])
+            combo.setCurrentIndex(LANE_KINDS.index(lane.kind))
             # activated는 currentIndexChanged와 달리 '같은 항목을 다시 선택'해도
             # 신호가 발생한다 — 그래야 이미 '마커'인 상태에서 마커를 다시 눌렀을 때
             # MW 입력창을 재오픈할 수 있다(별도 MW 버튼을 없앤 대신 이 방식을 씀).
@@ -1374,6 +1672,8 @@ class LanesMixin:
             self.lane_table.setCurrentCell(row, 0)
             self.lane_table.scrollToItem(self.lane_table.item(row, 0))
             if getattr(self, '_active_tool', None) == 'results':
+                if self.result_lane_tabs.currentIndex() > 0:
+                    self._set_result_lane_tab(lane)
                 table = self.result_table
                 table.blockSignals(True)
                 try:
@@ -1389,6 +1689,7 @@ class LanesMixin:
                 finally:
                     table.blockSignals(False)
                 self.gel.selected_band = None
+                self.profile.set_quant_band(None)
                 self.gel.update()
             if getattr(self, '_active_tool', None) == 'marker':
                 self.marker_lane_combo.setCurrentIndex(row)
@@ -1396,6 +1697,7 @@ class LanesMixin:
 
     def _mark_analysis_stale(self):
         if self.lanes:
+            self._quant_candidates.clear()
             self._analysis_stale = True
             self.status.showMessage(tr('analysis_stale'))
             self._compute_std()
@@ -1424,8 +1726,9 @@ class LanesMixin:
 
     def _set_lane_kind(self, lane, idx, combo):
         old_kind = lane.kind
-        new_kind = ["sample", "marker", "bsa"][idx]
-        if self.ribbon.currentIndex() == 1:
+        if not 0 <= idx < len(LANE_KINDS): return
+        new_kind = LANE_KINDS[idx]
+        if self.ribbon.currentIndex() == 2:
             # Stage two describes lanes; it must not detect bands or request MW.
             lane.kind = new_kind
             if new_kind == 'marker':
@@ -1443,7 +1746,7 @@ class LanesMixin:
                     load, ok = QInputDialog.getDouble(self, 'BSA', 'V (µL)', lane.bsa_load or 1., 0., 10000., 4)
                 if not ok:
                     lane.kind = old_kind
-                    combo.setCurrentIndex(['sample','marker','bsa'].index(old_kind))
+                    combo.setCurrentIndex(LANE_KINDS.index(old_kind))
                     return
                 lane.bsa_concentration, lane.bsa_load, lane.bsa_amount = conc, load, conc*load
             elif old_kind == 'marker' and self.sp_marker_lane.value() == self.lanes.index(lane) + 1:
@@ -1457,7 +1760,7 @@ class LanesMixin:
             # Analyze before changing the kind: cancelling the MW dialog must
             # leave the original lane type and its calibration intact.
             if not self.run_analysis():
-                combo.setCurrentIndex({"sample": 0, "marker": 1, "bsa": 2}[old_kind])
+                combo.setCurrentIndex(LANE_KINDS.index(old_kind))
                 return
         lane.kind = new_kind
         ok = True
@@ -1478,7 +1781,7 @@ class LanesMixin:
             # activated가 아니라 currentIndexChanged에서만 신호가 나가므로
             # 여기서 되돌려도 무한 루프에 빠지지 않는다.
             lane.kind = old_kind
-            combo.setCurrentIndex({"sample": 0, "marker": 1, "bsa": 2}[old_kind])
+            combo.setCurrentIndex(LANE_KINDS.index(old_kind))
             return
         self.gel.update()
         self._commit_lanes()
@@ -1539,6 +1842,7 @@ class LanesMixin:
         if not valid_lane_spans([(lane.x1, lane.x2) for lane in self.lanes], self._gray_orig.shape[1]):
             self._info(tr('detect_fail_title'), tr('analysis_invalid_lane_spans'))
             return False
+        self._quant_candidates.clear()
         # UI의 '민감도'는 값이 클수록 더 약한 밴드까지 잡히도록 직관적으로 보이게
         # 했고, 실제 find_peaks가 쓰는 prominence는 반대(값이 작을수록 더 잘 잡힘)
         # 라서 여기서 뒤집어 변환한다.
@@ -1546,18 +1850,23 @@ class LanesMixin:
         dist = self.sp_dist.value()
         thresh = self.sl_band_thresh.value()
         smear_max_px = self.sp_smear.value()
+        baseline = self.peak_integral_method.currentData()
+        integration = self._peak_area_settings()
+        if integration.method in FIT_METHODS and 0 < integration.max_width <= integration.min_width:
+            self.status.showMessage(tr('peak_fit_invalid_width'))
+            return False
         y_top, y_bot = self.gel.vrange if self.gel.vrange else (None, None)
+        from .quantitation import SourceQuantitation, PIXEL_OPS
+        operations = self._quant_prefix + self._edit_ops[:self._edit_pos+1]
+        transformed = self._quant_source is not None and any(name in PIXEL_OPS - {'invert_colors'} for name, _ in operations)
         for lane in self.lanes:
             lane.analyze(self._gray_orig, prom, dist, threshold_pct=thresh,
-                         y_top=y_top, y_bot=y_bot, smear_max_px=smear_max_px)
+                         y_top=y_top, y_bot=y_bot, smear_max_px=smear_max_px, baseline=baseline,
+                         integration=None if transformed else integration)
         source = self._quant_source if self._quant_source is not None else self._gray_orig
-        transformed = False
-        if self._quant_source is not None:
-            from .quantitation import SourceQuantitation, PIXEL_OPS
-            operations = self._quant_prefix + self._edit_ops[:self._edit_pos+1]
-            if any(name in PIXEL_OPS - {'invert_colors'} for name, _ in operations):
-                SourceQuantitation(source, operations, not self._quant_uv).apply(self.lanes, raw=True)
-                transformed = True
+        if transformed:
+            SourceQuantitation(source, operations, not self._quant_uv).apply(
+                self.lanes, raw=True, baseline=baseline, integration=integration)
         if not transformed:
             for lane in self.lanes:
                 if lane.peak_bounds is not None:
@@ -1572,12 +1881,16 @@ class LanesMixin:
         self._refresh_results()
         self._compute_std()
         self._on_marker_lane_changed(self.marker_lane_combo.currentIndex(), refreshing=True)
-        total = sum(len(l.peaks) for l in self.lanes if l.peaks is not None)
-        n_smear = sum(getattr(l, "n_smear", 0) for l in self.lanes)
+        total = sum(len(l.peaks) for l in self.lanes if l.kind != 'hidden' and l.peaks is not None)
+        n_smear = sum(getattr(l, "n_smear", 0) for l in self.lanes if l.kind != 'hidden')
         if n_smear > 0:
             self.status.showMessage(tr("status_analysis_done_smear", n=total, s=n_smear))
         else:
             self.status.showMessage(tr("status_analysis_done", n=total))
+        if integration.method in FIT_METHODS:
+            failed = sum(int(np.count_nonzero(~np.isfinite(l.peak_area))) for l in self.lanes
+                         if l.kind != 'hidden' and l.peak_area is not None)
+            if failed: self.status.showMessage(self.status.currentMessage() + ' · ' + tr('peak_fits_failed', n=failed))
         self.gel.animate_detection_refresh()
         if marker_changed: self._commit_lanes()
         return True
@@ -1665,9 +1978,16 @@ class LanesMixin:
         return True
 
     def _compute_std(self):
-        self.std_view.metric_label = self.quant_method.currentText()
+        self._refresh_quant_review()
+        metric = self.quant_method.currentText()
+        if self.quant_method.currentData() == 'peak_area':
+            metric += ' · ' + self.peak_area_method.currentText() + ' · ' + self.peak_integral_method.currentText()
+        self.std_view.metric_label = metric
         if getattr(self, '_analysis_stale', False):
             self.std_view.clear(); self.std_label.setText(tr('workflow_stale_hint'))
+            return
+        if self._quant_candidates:
+            self.std_view.clear(); self.std_label.setText(tr('quant_review_pending'))
             return
         bsa = [lane for lane in self.lanes if lane.kind == "bsa"]
         vols = [self._selected_volume(lane) for lane in bsa]
@@ -1696,11 +2016,12 @@ class LanesMixin:
         r2 = r ** 2
         self.std_view.set_fit(vols, amounts, slope, icept, r2)
         est_lines = []
+        by_group = {}
         for lane in self.lanes:
             if lane.kind != "sample" or lane.peak_volume is None: continue
             tot = self._selected_volume(lane)
             if tot is None or not np.isfinite(tot):
-                est_lines.append(f"{lane.name}: " + tr('quant_pick_band'))
+                est_lines.append(f"{lane.name}: " + tr(self._quant_band_state(lane)))
                 continue
             if not min(vols) <= tot <= max(vols):
                 est_lines.append(f"{lane.name}: " + tr('quant_outside'))
@@ -1709,20 +2030,36 @@ class LanesMixin:
             if not min(amounts) - 1e-10 <= est <= max(amounts) + 1e-10:
                 est_lines.append(f"{lane.name}: " + tr('quant_outside'))
                 continue
-            est_lines.append(tr("std_sample_est_line", name=lane.name, est=est))
-        txt = tr("std_curve_summary", metric=self.quant_method.currentText(), r2=r2, slope=slope, icept=icept)
+            line = tr("std_sample_est_line", name=lane.name, est=est)
+            if (lane.quant_load is not None and lane.quant_dilution is not None
+                    and np.isfinite(lane.quant_load) and np.isfinite(lane.quant_dilution)
+                    and lane.quant_load > 0 and lane.quant_dilution >= 1):
+                conc = est * lane.quant_dilution / lane.quant_load
+                line += ' · ' + tr('quant_stock_conc', conc=conc)
+                if lane.quant_group and conc > 0:
+                    by_group.setdefault(lane.quant_group, []).append(conc)
+            est_lines.append(line)
+        txt = tr("std_curve_summary", metric=metric, r2=r2, slope=slope, icept=icept)
+        if len(set(amounts)) == 2:
+            txt += "\n" + tr('quant_two_levels')
         if est_lines:
             txt += "\n\n" + tr("std_sample_est_header") + "\n" + "\n".join(est_lines)
+        for group, concentrations in by_group.items():
+            if len(concentrations) >= 2:
+                txt += "\n" + tr('quant_dilution_spread', group=group, count=len(concentrations),
+                                  low=min(concentrations), high=max(concentrations),
+                                  ratio=max(concentrations)/min(concentrations))
         self.std_label.setText(txt)
 
     def _refresh_results(self):
         self.result_table.setRowCount(0)
         for lane in self.lanes:
-            if lane.peaks is None: continue
+            if lane.kind == 'hidden' or lane.peaks is None: continue
             for j in range(len(lane.peaks)):
                 r = self.result_table.rowCount(); self.result_table.insertRow(r)
                 mw = f"{lane.mw[j]:.1f}" if j < len(lane.mw) and lane.mw[j] is not None and lane.mw[j] > 0 else "—"
-                inten = f"{lane.peak_area[j]:.1f}" if lane.peak_area is not None else "—"
+                area = lane.peak_area[j] if lane.peak_area is not None else np.nan
+                inten = f"{area:.1f}" if np.isfinite(area) else "—"
                 vol = f"{lane.peak_volume[j]:.0f}" if lane.peak_volume is not None else "—"
                 for c, val in enumerate([lane.name, str(j + 1), mw, inten, vol]):
                     it = QTableWidgetItem(val); it.setForeground(lane.color)
@@ -1731,10 +2068,43 @@ class LanesMixin:
                     description = self.result_table.horizontalHeaderItem(c).toolTip()
                     if c == 2 and mw == '—':
                         description = tr('result_mw_missing_tip')
+                    if c == 3 and lane.peak_area is not None and not np.isfinite(area):
+                        description = tr('peak_fit_failed')
                     it.setToolTip(val + '\n' + description + '\n' + tr('result_cell_tip'))
                     self.result_table.setItem(r, c, it)
+        tabs = self.result_lane_tabs
+        previous = tabs.tabData(tabs.currentIndex())
+        tabs.blockSignals(True)
+        while tabs.count() > 1: tabs.removeTab(tabs.count()-1)
+        next_tab = 0
+        for lane in self.lanes:
+            if lane.kind == 'hidden': continue
+            i = tabs.addTab(lane.name if len(lane.name) <= 20 else lane.name[:19] + '…')
+            tabs.setTabToolTip(i, lane.name)
+            tabs.setTabData(i, (lane.x1, lane.x2))
+            if tabs.tabData(i) == previous: next_tab = i
+        tabs.setCurrentIndex(next_tab)
+        tabs.blockSignals(False)
+        self._filter_result_rows(next_tab)
         self._compute_std()
         self._update_analysis_notice()
+
+    def _filter_result_rows(self, index):
+        table = self.result_table
+        key = self.result_lane_tabs.tabData(index)
+        table.blockSignals(True)
+        table.clearSelection()
+        table.setCurrentCell(-1, -1)
+        for row in range(table.rowCount()):
+            lane, _ = table.item(row, 0).data(Qt.UserRole)
+            table.setRowHidden(row, key is not None and (lane.x1, lane.x2) != key)
+        table.blockSignals(False)
+
+    def _set_result_lane_tab(self, lane):
+        tabs = self.result_lane_tabs
+        index = next((i for i in range(1, tabs.count())
+                      if tabs.tabData(i) == (lane.x1, lane.x2)), 0)
+        tabs.setCurrentIndex(index)
 
     def _on_result_cell_clicked(self, row, _col):
         """결과 표에서 행을 클릭하면 그 밴드를 캔버스에서 굵게 강조 표시한다 —
@@ -1749,6 +2119,11 @@ class LanesMixin:
 
     def _on_gel_band_selected(self, lane, band_index):
         """Jump from a canvas band to its intensity in the analysis table."""
+        if getattr(self, '_active_tool', None) == 'quant':
+            self._stage_quant_band(lane, band_index)
+            return
+        if self.result_lane_tabs.currentIndex() > 0:
+            self._set_result_lane_tab(lane)
         for row in range(self.result_table.rowCount()):
             item = self.result_table.item(row, 3)
             if item is not None and item.data(Qt.UserRole) == (lane, band_index):

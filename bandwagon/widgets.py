@@ -299,6 +299,7 @@ class GelView(CropToolMixin, QWidget):
         self.lane_width_preview = None
         self.band_display_style = "area"  # "area"(경계 영역) 또는 "line"(피크 위치 한 줄)
         self.selected_band = None  # (lane, band_index) — 결과 표에서 고른 밴드를 캔버스에서 굵게 강조
+        self.quant_candidates = set()
         self.selected_lane = None
         self.show_guides = False  # 회전/펴기 보정 중 격자+중앙 십자선 가이드 표시 여부
         self._lane_a = None
@@ -518,6 +519,7 @@ class GelView(CropToolMixin, QWidget):
             x1 = self._ix_to_wx(lane.x1); x2 = self._ix_to_wx(lane.x2)
             width = max(40, x2 - x1)
             metrics = QFontMetrics(QFont('DejaVu Sans', 8, QFont.Normal if self.focus_overlay else QFont.Bold))
+            if lane.kind == 'hidden': continue
             tag = lane.name + (' [M]' if lane.kind == 'marker' else ' [BSA]' if lane.kind == 'bsa' else '')
             if self.vertical_lane_names:
                 height = min(metrics.horizontalAdvance(tag), max(1, int(r.height())))
@@ -553,7 +555,7 @@ class GelView(CropToolMixin, QWidget):
         best = None
         best_distance = float("inf")
         for lane in self.lanes:
-            if lane.peaks is None:
+            if lane.kind == 'hidden' or lane.peaks is None:
                 continue
             x1, x2 = sorted((self._ix_to_wx(lane.x1), self._ix_to_wx(lane.x2)))
             if not x1 <= wx <= x2:
@@ -865,6 +867,13 @@ class GelView(CropToolMixin, QWidget):
                 continue
             if not self.show_overlay and self.mode != "lane":
                 continue
+            if lane.kind == 'hidden':
+                if self.mode == 'lane':
+                    left, right = self._ix_to_wx(lane.x1), self._ix_to_wx(lane.x2)
+                    qp.setPen(QPen(QColor(MUTE), 1, Qt.DashLine))
+                    qp.setBrush(Qt.NoBrush)
+                    qp.drawRect(QRectF(left, r.top(), right-left, r.height()))
+                continue
             x1 = self._ix_to_wx(lane.x1); x2 = self._ix_to_wx(lane.x2)
             selected = lane is self.selected_lane or (self.selected_band is not None and self.selected_band[0] is lane)
             col = QColor(CYAN if selected else MUTE) if self.focus_overlay else QColor(lane.color)
@@ -894,9 +903,11 @@ class GelView(CropToolMixin, QWidget):
                     for j, py in enumerate(lane.peaks):
                         wy = self._iy_to_wy(float(py))
                         is_sel = self.selected_band == (lane, j)
-                        band_color = QColor(CYAN if self.focus_overlay and selected else lane.color)
+                        candidate = (lane, j) in self.quant_candidates
+                        band_color = QColor(LIME if candidate else CYAN if self.focus_overlay and selected else lane.color)
                         band_color.setAlpha(220)
-                        qp.setPen(QPen(band_color, 3 if is_sel else 2))
+                        qp.setPen(QPen(band_color, 3 if is_sel or candidate else 2,
+                                      Qt.DashLine if candidate else Qt.SolidLine))
                         qp.drawLine(QPointF(x1, wy), QPointF(x2, wy))
                 else:
                     for j, (top, bot) in enumerate(bounds):
@@ -910,10 +921,12 @@ class GelView(CropToolMixin, QWidget):
                         qp.setPen(QPen(edge_color, 3 if is_sel else 2))
                         qp.drawLine(QPointF(x1, wtop), QPointF(x2, wtop))
                         qp.drawLine(QPointF(x1, wbot), QPointF(x2, wbot))
-                        if is_sel:
+                        candidate = (lane, j) in self.quant_candidates
+                        if is_sel or candidate:
                             # 결과 표에서 고른 밴드 — 위아래뿐 아니라 좌우 경계까지
                             # 굵은 흰 테두리로 감싸서 어느 레인 색이든 눈에 띄게 한다.
-                            qp.setPen(QPen(QColor(255, 255, 255), 2))
+                            qp.setPen(QPen(QColor(LIME if candidate else '#ffffff'), 2,
+                                          Qt.DashLine if candidate else Qt.SolidLine))
                             qp.drawRect(QRectF(x1, wtop, x2 - x1, wbot - wtop))
 
         if self.lane_width_preview is not None and self.mode == 'lane':
@@ -928,6 +941,7 @@ class GelView(CropToolMixin, QWidget):
         # 이전 레인의 글자를 덮어버리는 문제가 있어 분리했다.
         if self.show_overlay and self.mode != 'crop':
             for lane in self.lanes:
+                if lane.kind == 'hidden': continue
                 x1 = self._ix_to_wx(lane.x1); x2 = self._ix_to_wx(lane.x2)
                 tag = lane.name
                 if lane.kind == "marker": tag += " [M]"
@@ -1179,9 +1193,67 @@ class ProfileView(QWidget):
         self.setFixedHeight(64)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self._lanes = []
+        self._quant_band = None
+
+    def set_quant_band(self, band):
+        if band != self._quant_band:
+            self._quant_band = band
+            self.update()
+
+    def _paint_quant_band(self, qp):
+        if self._quant_band is None: return False
+        lane, i = self._quant_band
+        if lane.profile is None or not lane.peak_bounds or not 0 <= i < len(lane.peak_bounds):
+            return False
+        top, bottom = lane.peak_bounds[i]
+        if bottom <= top: return False
+        fitted = None
+        r2 = None
+        if lane.quant_traces is not None:
+            trace = lane.quant_traces[i]
+            if not trace: return False
+            signal, base, valid = (trace[k] for k in ('signal', 'baseline', 'populated'))
+            fitted = trace.get('fitted')
+            r2 = trace.get('fit_r2')
+        else:
+            signal = lane.profile[top:bottom+1]
+            from .quantitation import band_baseline
+            base = band_baseline(signal, lane.peak_baseline)
+            valid = np.ones(len(signal), dtype=bool)
+        w, h = max(1, self.width()-36), max(1, self.height()-58)
+        lo, hi = float(min(signal.min(), base.min())), float(max(signal.max(), base.max()))
+        if fitted is not None:
+            hi = max(hi, float(fitted.max()))
+        curve = fitted if fitted is not None else signal
+        failed = lane.peak_area is not None and not np.isfinite(lane.peak_area[i])
+        def point(i, value):
+            return QPointF(22 + i*w/(len(signal)-1), 48 + h*(1-(value-lo)/max(hi-lo, 1)))
+        fill = QPainterPath()
+        for j in range(len(signal)-1):
+            if not failed and valid[j] and valid[j+1] and (curve[j] > base[j] or curve[j+1] > base[j+1]):
+                fill.moveTo(point(j, base[j]))
+                fill.lineTo(point(j, max(curve[j], base[j])))
+                fill.lineTo(point(j+1, max(curve[j+1], base[j+1])))
+                fill.lineTo(point(j+1, base[j+1]))
+                fill.closeSubpath()
+        shade = QColor(CYAN); shade.setAlpha(80)
+        qp.fillPath(fill, shade)
+        qp.setPen(QPen(QColor(MUTE), 1, Qt.DashLine))
+        qp.drawLine(point(0, base[0]), point(len(base)-1, base[-1]))
+        qp.setPen(QPen(QColor(CYAN), 1.5))
+        qp.drawPolyline(QPolygonF([point(j, val) for j, val in enumerate(signal)]))
+        if fitted is not None:
+            qp.setPen(QPen(QColor(LIME), 1.5))
+            qp.drawPolyline(QPolygonF([point(j, val) for j, val in enumerate(fitted)]))
+        qp.setPen(QColor(MUTE))
+        hint = tr('quant_profile_hint', band=i+1)
+        if failed: hint = tr('peak_fit_failed')
+        elif fitted is not None: hint = tr('peak_fit_profile', band=i+1, r2=r2)
+        qp.drawText(QRectF(14, 26, self.width()-28, 18), Qt.AlignLeft, hint)
+        return True
 
     def set_lanes(self, lanes):
-        self._lanes = [l for l in lanes if l.profile is not None]
+        self._lanes = [l for l in lanes if l.kind != 'hidden' and l.profile is not None]
         self.setFixedHeight(150 if self._lanes else 64)
         self.update()
 
@@ -1191,6 +1263,7 @@ class ProfileView(QWidget):
         qp.drawRoundedRect(QRectF(0, 0, self.width(), self.height()), 8, 8)
         qp.setPen(QColor(MUTE)); qp.setFont(QFont("DejaVu Sans", 9, QFont.Bold))
         qp.drawText(QRectF(14, 8, self.width() - 28, 16), Qt.AlignLeft, tr("profile_title"))
+        if self._paint_quant_band(qp): return
 
         if not self._lanes:
             qp.setPen(QColor(MUTE)); qp.setFont(QFont("DejaVu Sans", 10))

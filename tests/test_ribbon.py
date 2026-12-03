@@ -96,11 +96,12 @@ class RibbonTest(unittest.TestCase):
                 finally:
                     win.close()
 
-    def test_new_window_starts_on_prepare_step_with_file_menu(self):
+    def test_new_window_starts_on_file_management(self):
         win = Analyzer()
         try:
             self.assertEqual(win.ribbon.currentIndex(), 0)
-            self.assertEqual(win.ribbon.tabText(0), '1  ' + tr('workflow_prepare'))
+            self.assertEqual(win.ribbon.tabText(0), '0  ' + tr('workflow_files'))
+            self.assertFalse({'open','paste','copy'} & set(win.ribbon_strips[1].buttons))
             self.assertIs(win.quick_buttons['file'].menu(), win.m_file)
             self.assertFalse(win.workflow_next.isEnabled())
         finally:
@@ -113,7 +114,7 @@ class RibbonTest(unittest.TestCase):
             win._after_load('manual-detection.png')
             win._on_lane_added(10, 80)
             win._select_ribbon_tool('marker'); win.show(); self.app.processEvents()
-            self.assertNotIn('run', win.ribbon_strips[2].buttons)
+            self.assertNotIn('run', win.ribbon_strips[3].buttons)
             button = win.btn_detect_bands
             self.assertTrue(button.isVisible())
             panel = button.parentWidget().parentWidget()
@@ -129,14 +130,14 @@ class RibbonTest(unittest.TestCase):
                 analyze.assert_called_once()
             win._select_ribbon_tool('auto_lanes')
             self.assertFalse(button.isVisible())
-            self.assertTrue(win.lane_table.isVisible())
+            self.assertFalse(win.lane_table.isVisible())
             self.assertNotIn('auto_lanes', win.ribbon_strips[2].buttons)
-            self.assertEqual(win.ribbon_strips[1].buttons['manual_lanes'].text(), tr('tool_lane_adjust'))
+            self.assertEqual(win.ribbon_strips[2].buttons['manual_lanes'].text(), tr('tool_lane_adjust'))
         finally:
             win._saved_snapshot = win._project_state_snapshot()
             win.close()
 
-    def test_lane_type_popup_shows_all_three_rows_at_once(self):
+    def test_lane_type_popup_shows_all_four_rows_at_once(self):
         win = Analyzer()
         try:
             win._orig = Image.new('RGB', (200, 200), 'white')
@@ -146,14 +147,14 @@ class RibbonTest(unittest.TestCase):
             win.resize(900, 620); win.show(); win.activateWindow()
             combo = win.lane_table.cellWidget(0, 1)
             self.assertEqual([combo.itemText(i) for i in range(combo.count())],
-                             [tr('lane_kind_sample'), tr('lane_kind_marker'), tr('lane_kind_bsa')])
+                             [tr('lane_kind_sample'), tr('lane_kind_marker'), tr('lane_kind_bsa'), tr('lane_kind_hidden')])
             for size in (9, 14):
                 combo.setFont(QFont(win.font().family(), size))
-                for selected in range(3):
+                for selected in range(4):
                     combo.setCurrentIndex(selected)
                     combo.showPopup(); self.app.processEvents()
                     view = combo.view()
-                    for row in range(3):
+                    for row in range(4):
                         rect = view.visualRect(combo.model().index(row, 0))
                         self.assertTrue(view.viewport().rect().contains(rect),
                                         (size, selected, row, rect, view.viewport().rect()))
@@ -170,8 +171,8 @@ class RibbonTest(unittest.TestCase):
     def test_workflow_groups_analysis_and_keeps_notes_in_file_menu(self):
         win = Analyzer()
         try:
-            self.assertEqual(list(win.ribbon_strips[2].buttons), ['marker'])
-            self.assertEqual(list(win.ribbon_strips[3].buttons)[:2], ['results', 'quant'])
+            self.assertEqual(list(win.ribbon_strips[2].buttons), ['range','manual_lanes','lane_list'])
+            self.assertEqual(list(win.ribbon_strips[3].buttons), ['marker','results','quant'])
             self.assertNotIn(tr('tab_analysis'), [win.ribbon.tabText(i) for i in range(win.ribbon.count())])
             self.assertEqual(win.ribbon_tools['results'][0], 3)
             self.assertEqual(win.ribbon_tools['quant'][0], 3)
@@ -252,7 +253,7 @@ class RibbonTest(unittest.TestCase):
                 dialog.assert_called_once_with({}, win)
                 save.assert_not_called()
             self.assertEqual(win._active_tool, 'lane_list')
-            self.assertTrue(win.ribbon_strips[1].buttons['lane_list'].isChecked())
+            self.assertTrue(win.ribbon_strips[2].buttons['lane_list'].isChecked())
         finally:
             win.close()
 
@@ -316,7 +317,7 @@ class RibbonTest(unittest.TestCase):
                         win._select_ribbon_tool(tool)
                         self.app.processEvents()
                         scroll = win.lane_settings_scroll
-                        has_table = tool != 'range'
+                        has_table = False
                         self.assertEqual(win.lane_table.isVisible(), has_table)
                         occupied = scroll.height() + (win.lane_table.height() if has_table else 0)
                         self.assertGreaterEqual(occupied, win.tabs.height() - 45)
@@ -333,7 +334,7 @@ class RibbonTest(unittest.TestCase):
             win._select_ribbon_tool('manual_lanes'); win.show(); self.app.processEvents()
             self.assertNotIn('bands', win.ribbon_tools)
             self.assertNotIn('bands', win.ribbon_strips[2].buttons)
-            self.assertTrue(win.lane_table.isVisible())
+            self.assertFalse(win.lane_table.isVisible())
             self.assertFalse(win.btn_lane.isVisible())
             self.assertEqual(win.gel.mode, 'lane')
             self.assertFalse(win.sp_prom.isVisible())
@@ -359,8 +360,7 @@ class RibbonTest(unittest.TestCase):
             win._select_ribbon_tool('marker')
             self.assertTrue(win.sp_prom.isVisible())
             self.assertEqual(win.sp_prom.value(), 80)
-            self.assertTrue(win.lane_table.isVisible())
-            self.assertTrue(win.lane_table.isColumnHidden(1))
+            self.assertFalse(win.lane_table.isVisible())
         finally:
             win._saved_snapshot = win._project_state_snapshot()
             win.close()
@@ -381,7 +381,7 @@ class RibbonTest(unittest.TestCase):
             win._select_ribbon_tool('marker')
             actions[0].click(); self.app.processEvents()
             self.assertEqual(win._active_tool, 'marker')
-            self.assertEqual(win.ribbon.currentIndex(), 2)
+            self.assertEqual(win.ribbon.currentIndex(), 3)
             self.assertFalse(win.result_table.isVisible())
             self.assertFalse(hasattr(win, 'btn_reference_lanes'))
             self.assertTrue(win.gel.isVisible())

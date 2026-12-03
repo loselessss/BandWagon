@@ -6,7 +6,7 @@ import unittest
 from PIL import Image
 
 from bandwagon.imaging import (
-    _rgba_to_dibv5,
+    _rgba_to_dibv5, _rgb_to_dib,
     pil_to_clipboard_mime,
     render_analysis_overlay,
 )
@@ -94,6 +94,13 @@ class ClipboardImageTest(unittest.TestCase):
         if os.name == "nt":
             native_png = 'application/x-qt-windows-mime;value="PNG"'
             self.assertEqual(bytes(mime.data(native_png)), bytes(mime.data("image/png")))
+
+    def test_legacy_dib_uses_rgb_with_white_alpha_fallback(self):
+        source = Image.new('RGBA', (1, 2))
+        source.putdata([(201, 31, 11, 255), (0, 99, 0, 0)])
+        dib = _rgb_to_dib(source)
+        self.assertEqual(struct.unpack_from('<IiiHHI', dib), (40, 1, 2, 1, 24, 0))
+        self.assertEqual(dib[40:], bytes((255,255,255,0,11,31,201,0)))
 
     def test_dibv5_declares_and_carries_full_alpha_channel(self):
         source = Image.new("RGBA", (2, 2))
