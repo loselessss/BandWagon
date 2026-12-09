@@ -283,6 +283,76 @@ class ExportOptionsTest(unittest.TestCase):
         self.assertEqual(dialog.preview_lanes[0].x1, 5)
         dialog.deleteLater()
 
+    def test_preview_text_size_and_header_match_full_export(self):
+        for width, height in ((1400, 1050), (2000, 1500)):
+            source = Image.new("RGB", (width, height), "white")
+            n = 15
+            step = width // (n + 1)
+            lanes = []
+            for i in range(n):
+                x1 = int(step * 0.5) + i * step
+                lane = Lane(i, x1, x1 + int(step * 0.65))
+                lane.name = ['M', '10/14 SEC 농축', 'Control 1', 'Sample A'][i % 4]
+                if i == 0:
+                    lane.kind = 'marker'
+                lane.peaks = [height // 4, height // 2, 3 * height // 4]
+                lane.peak_bounds = [(p - 10, p + 10) for p in lane.peaks]
+                lane.mw = [250.0, 75.0, 15.0]
+                lanes.append(lane)
+            for vertical in (False, True):
+                for text_size in (50, 100, 150, 200, 250):
+                    self.settings.setValue('export/options', json.dumps(dict(
+                        DEFAULT_OPTIONS, photo=False, border=False, marker_mw=True,
+                        lane_mw=True, annotation=True, vertical_names=vertical,
+                        text_size=text_size)))
+                    dialog = ExportDialog(source, lanes, self.settings)
+                    try:
+                        preview_qimg = dialog.preview.pixmap.toImage().convertToFormat(
+                            dialog.preview.pixmap.toImage().Format_RGBA8888)
+                        ptr = preview_qimg.bits()
+                        ptr.setsize(preview_qimg.byteCount())
+                        preview = Image.frombuffer(
+                            'RGBA', (preview_qimg.width(), preview_qimg.height()),
+                            bytes(ptr), 'raw', 'RGBA', 0, 1).copy()
+                        full = render_export(source, lanes, dialog.options())
+                        scale = dialog.preview_source.width / width
+                        self.assertLessEqual(preview.width, 900)
+                        full_hdr = full.height - height
+                        prev_hdr = preview.height - dialog.preview_source.height
+                        self.assertAlmostEqual(prev_hdr, full_hdr * scale, delta=1.5)
+
+                        def ink_height(img, y0, y1):
+                            alpha = img.crop((0, y0, img.width, y1)).getchannel('A').point(
+                                lambda a: 255 if a > 40 else 0)
+                            box = alpha.getbbox()
+                            return 0 if box is None else box[3] - box[1]
+
+                        full_hdr_ink = ink_height(full, 0, full_hdr)
+                        prev_hdr_ink = ink_height(preview, 0, prev_hdr)
+                        self.assertAlmostEqual(prev_hdr_ink, full_hdr_ink * scale, delta=2.5)
+                        full_mw_ink = ink_height(full, full_hdr, full.height)
+                        prev_mw_ink = ink_height(preview, prev_hdr, preview.height)
+                        self.assertAlmostEqual(prev_mw_ink, full_mw_ink * scale, delta=2.5)
+                    finally:
+                        dialog.close()
+
+    def test_typed_text_size_commits_on_ctrl_c(self):
+        source = Image.new("RGB", (2000, 1500), "white")
+        dialog = ExportDialog(source, self.lanes, self.settings)
+        try:
+            dialog.show(); dialog.activateWindow(); self.app.processEvents()
+            edit = dialog.text_size.lineEdit()
+            edit.setFocus(); edit.selectAll()
+            QTest.keyClicks(edit, '185')
+            QTest.keyClick(edit, Qt.Key_C, Qt.ControlModifier)
+            self.app.processEvents()
+            self.assertEqual(dialog.result(), QDialog.Accepted)
+            self.assertEqual(dialog.options()['text_size'], 185)
+            saved = json.loads(self.settings.value('export/options'))
+            self.assertEqual(saved['text_size'], 185)
+        finally:
+            dialog.close()
+
 
 if __name__ == "__main__":
     unittest.main()

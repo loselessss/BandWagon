@@ -22,7 +22,7 @@ DEFAULT_OPTIONS = dict(photo=True, border=True, bands=False, marker_mw=True, lan
                        text_size=100)
 
 
-def render_export(source, lanes, options, font_scale=1.0, band_style='area'):
+def render_export(source, lanes, options, font_scale=1.0, band_style='area', preview_base=None):
     """The preview and final export use the same rendering path."""
     widths = [lane.x2-lane.x1+1 for lane in lanes if lane.kind != 'hidden']
     relative_size = max(.65, min(8., median(widths)/(65*font_scale))) if widths else 1.
@@ -35,7 +35,8 @@ def render_export(source, lanes, options, font_scale=1.0, band_style='area'):
         graphic_opacity=100 - options["graphic_transparency"],
         image_opacity=100 - options["graphic_transparency"], font_scale=font_scale,
         vertical_names=options.get('vertical_names', False),
-        text_scale=relative_size * options.get('text_size', 100) / 100)
+        text_scale=relative_size * options.get('text_size', 100) / 100,
+        preview_base=preview_base)
 
 
 class ExportPreview(QWidget):
@@ -225,8 +226,11 @@ class ExportDialog(QDialog):
 
     def refresh_preview(self):
         options = self.options()
-        rendered = render_export(self.preview_source, self.preview_lanes, options,
-                                 self.preview_scale, self.band_style)
+        rendered = render_export(
+            self._source, self._lanes, options,
+            band_style=self.band_style,
+            preview_base=None if self.preview_scale == 1.0 else self.preview_source,
+        )
         self.preview.pixmap = pil_to_pixmap(rendered)
         self._resize_preview()
         self.preview.update()
@@ -237,6 +241,8 @@ class ExportDialog(QDialog):
 
     def accept(self):
         self.timer.stop()
+        for spin in (self.text_alpha, self.graphic_alpha, self.text_size):
+            spin.interpretText()
         self.refresh_preview()
         if not self.submit.isEnabled():
             return

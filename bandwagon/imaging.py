@@ -7,6 +7,7 @@ apply_edit_op(). 무거운 cv2/scipy는 함수 안에서 지연 로딩.
 (BandWagon v1.1을 모듈로 분할한 것 — 동작은 원본과 동일.)
 """
 import io
+import math
 import os
 import struct
 import time
@@ -266,7 +267,8 @@ def render_analysis_overlay(base_img, lanes, band_style="area", transparent_bg=F
                             show_border=True, show_marker_mw=True, show_annotation=True,
                             show_bands=True, mw_marker_only=False, text_opacity=100,
                             graphic_opacity=100, image_opacity=100, font_scale=1.0,
-                            show_lane_mw=None, vertical_names=False, text_scale=1.0):
+                            show_lane_mw=None, vertical_names=False, text_scale=1.0,
+                            preview_base=None):
     """base_img 위에 레인 경계·검출 밴드·MW 라벨을 그려 합성한 새 이미지를
     반환한다(화면 캡처가 아니라 원본 좌표 기준으로 직접 그림 — 저장 해상도가
     화면 크기에 좌우되지 않음).
@@ -353,12 +355,22 @@ def render_analysis_overlay(base_img, lanes, band_style="area", transparent_bg=F
     # transparent_bg=False: 원본 사진을 헤더 아래에 붙여넣는다.
     # transparent_bg=True: 사진은 안 쓰고 완전 투명(RGBA 알파=0) 캔버스로
     # 시작 — 이후 그리는 것(레인 박스/밴드/글자)만 불투명하게 남는다.
-    img = Image.new("RGBA", (W, H + header_h), (0, 0, 0, 0))
+    if preview_base is None:
+        out_w, out_h = W, H
+        sx = sy = 1.0
+        out_header_h = header_h
+    else:
+        out_w, out_h = preview_base.size
+        sx = out_w / W
+        sy = out_h / H
+        out_header_h = max(1, round(header_h * sy)) if header_h > 0 else 0
+
+    img = Image.new("RGBA", (out_w, out_h + out_header_h), (0, 0, 0, 0))
     if not transparent_bg:
-        photo = base_img.convert("RGBA")
+        photo = (preview_base if preview_base is not None else base_img).convert("RGBA")
         photo.putalpha(photo.getchannel("A").point(
             lambda a: round(a * max(0, min(100, image_opacity)) / 100)))
-        img.paste(photo, (0, header_h))
+        img.paste(photo, (0, out_header_h))
         del photo
 
     def _col(rgb):
@@ -376,46 +388,76 @@ def render_analysis_overlay(base_img, lanes, band_style="area", transparent_bg=F
     # 알파 블렌딩을 지원하지 않음).
     overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
     odraw = ImageDraw.Draw(overlay)
+    line_w = px(2) if preview_base is None else max(1, round(px(2) * min(sx, sy)))
     for lane in lanes:
         col = (lane.color.red(), lane.color.green(), lane.color.blue())
+        if preview_base is None:
+            rx1, rx2 = lane.x1, lane.x2
+            y_offset = header_h
+            img_bottom = header_h + H - 1
+            map_y = lambda y: int(y) + y_offset
+        else:
+            rx1 = max(0, min(out_w - 1, round(lane.x1 * sx)))
+            rx2 = max(rx1, min(out_w - 1, round(lane.x2 * sx)))
+            y_offset = out_header_h
+            img_bottom = out_header_h + out_h - 1
+            map_y = lambda y: y_offset + max(0, min(out_h - 1, round(y * sy)))
         if show_border:
-            odraw.rectangle([lane.x1, header_h, lane.x2, header_h + H - 1], outline=_col(col), width=px(2))
+            odraw.rectangle([rx1, y_offset, rx2, img_bottom], outline=_col(col), width=line_w)
         if show_bands and lane.peaks is not None and (not marker_and_border_only or lane.kind == "marker"):
             if band_style == "line":
                 for py in lane.peaks:
-                    py = int(py) + header_h
-                    odraw.line([(lane.x1, py), (lane.x2, py)], fill=col + (255,), width=2)
+                    py_out = map_y(py)
+                    odraw.line([(rx1, py_out), (rx2, py_out)], fill=col + (255,), width=line_w)
             else:
                 bounds = lane.peak_bounds if lane.peak_bounds else [
                     (max(0, int(py) - 5), min(H - 1, int(py) + 5)) for py in lane.peaks]
                 for (top, bot) in bounds:
-                    top += header_h; bot += header_h
+                    top_out, bot_out = map_y(top), map_y(bot)
                     # 영역을 옅은 반투명 채우기로, 위/아래 경계는 또렷한 선으로
-                    odraw.rectangle([lane.x1, top, lane.x2, bot], fill=col + (55,))
-                    odraw.line([(lane.x1, top), (lane.x2, top)], fill=col + (255,), width=px(2))
-                    odraw.line([(lane.x1, bot), (lane.x2, bot)], fill=col + (255,), width=px(2))
+                    odraw.rectangle([rx1, top_out, rx2, bot_out], fill=col + (55,))
+                    odraw.line([(rx1, top_out), (rx2, top_out)], fill=col + (255,), width=line_w)
+                    odraw.line([(rx1, bot_out), (rx2, bot_out)], fill=col + (255,), width=line_w)
     overlay.putalpha(overlay.getchannel("A").point(
         lambda a: round(a * max(0, min(100, graphic_opacity)) / 100)))
     img = Image.alpha_composite(img, overlay)
     del overlay, odraw
-    text_layer = Image.new("RGBA", img.size)
+    text_layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(text_layer)
 
+    def _draw_lane_headers(target_layer, target_draw):
+        for lane, lines, font, line_h in lane_labels:
+            col = (lane.color.red(), lane.color.green(), lane.color.blue())
+            if vertical_names:
+                bbox = target_draw.textbbox((0, 0), lines[0], font=font)
+                tile = Image.new('RGBA', (max(1,bbox[2]-bbox[0]+px(4)), max(1,bbox[3]-bbox[1]+px(4))), (0,0,0,0))
+                ImageDraw.Draw(tile).text((px(2)-bbox[0], px(2)-bbox[1]), lines[0], font=font, fill=_col(col))
+                tile = tile.transpose(Image.Transpose.ROTATE_270)
+                target_layer.alpha_composite(tile, (max(0, int((lane.x1+lane.x2-tile.width)/2)), px(2)))
+                continue
+            for i, line in enumerate(lines):
+                bbox = target_draw.textbbox((0, 0), line, font=font)
+                line_w_px = bbox[2] - bbox[0]
+                target_draw.text((lane.x1 + (lane.x2 - lane.x1 - line_w_px) / 2, px(3) + i * line_h),
+                                 line, fill=_col(col), font=font)
+
     # ── 2패스: 레인 이름 — 헤더 띠 안에만 그려 이미지와 절대 안 겹친다 ──
-    for lane, lines, font, line_h in lane_labels:
-        col = (lane.color.red(), lane.color.green(), lane.color.blue())
-        if vertical_names:
-            bbox = draw.textbbox((0, 0), lines[0], font=font)
-            tile = Image.new('RGBA', (max(1,bbox[2]-bbox[0]+px(4)), max(1,bbox[3]-bbox[1]+px(4))), (0,0,0,0))
-            ImageDraw.Draw(tile).text((px(2)-bbox[0], px(2)-bbox[1]), lines[0], font=font, fill=_col(col))
-            tile = tile.transpose(Image.Transpose.ROTATE_270)
-            text_layer.alpha_composite(tile, (max(0, int((lane.x1+lane.x2-tile.width)/2)), px(2)))
-            continue
-        for i, line in enumerate(lines):
-            bbox = draw.textbbox((0, 0), line, font=font)
-            line_w = bbox[2] - bbox[0]
-            draw.text((lane.x1 + (lane.x2 - lane.x1 - line_w) / 2, px(3) + i * line_h),
-                      line, fill=_col(col), font=font)
+    if preview_base is None:
+        _draw_lane_headers(text_layer, draw)
+    elif lane_labels:
+        header_canvas_h = header_h
+        if not vertical_names:
+            for _, lines, font, line_h in lane_labels:
+                for i, line in enumerate(lines):
+                    bbox = measure.textbbox((0, 0), line, font=font)
+                    header_canvas_h = max(header_canvas_h, px(3) + i * line_h + bbox[3] + 1)
+            header_canvas_h = min(H + header_h, header_canvas_h)
+        header_layer = Image.new("RGBA", (W, max(1, header_canvas_h)), (0, 0, 0, 0))
+        _draw_lane_headers(header_layer, ImageDraw.Draw(header_layer))
+        scaled_header = header_layer.resize(
+            (out_w, max(1, round(header_canvas_h * sy))), Image.Resampling.LANCZOS)
+        text_layer.alpha_composite(scaled_header, (0, 0))
+        del header_layer, scaled_header
 
     # ── 3패스: MW 값 — 이미지 영역 안(header_h만큼 오프셋)에 그린다 ──
     for lane in lanes:
@@ -442,13 +484,34 @@ def render_analysis_overlay(base_img, lanes, band_style="area", transparent_bg=F
                 # 밴드 영역 위(상단 경계선보다 살짝 위)에 투명 배경으로, 흰 글자+검은
                 # 외곽선을 입혀 어떤 배경색(밴드의 진한 파란색 등) 위에서도 또렷하게
                 # 보이게 함. 옆으로 빼지 않으므로 인접 레인과 안 겹친다.
-                bbox = draw.textbbox((0, 0), txt, font=font_small)
+                bbox = measure.textbbox((0, 0), txt, font=font_small)
                 tw = bbox[2] - bbox[0]
                 tx = lane.x1 + (lane_w - tw) / 2  # 레인 폭 중앙에 배치
                 ty = max(top - bbox[3] - px(2), last_bottom-bbox[1])
                 last_bottom = ty + bbox[3] + px(2)
-                draw.text((tx, ty), txt, font=font_small,
-                          fill=_col((255, 255, 255)), stroke_width=max(1, round(font_small.size/8)), stroke_fill=_col((0, 0, 0)))
+                stroke_w = max(1, round(font_small.size/8))
+                if preview_base is None:
+                    draw.text((tx, ty), txt, font=font_small,
+                              fill=_col((255, 255, 255)), stroke_width=stroke_w, stroke_fill=_col((0, 0, 0)))
+                else:
+                    sbbox = measure.textbbox((0, 0), txt, font=font_small, stroke_width=stroke_w)
+                    x0 = math.floor(tx + sbbox[0]) - 1
+                    y0 = math.floor(ty + sbbox[1]) - 1
+                    x1 = math.ceil(tx + sbbox[2]) + 1
+                    y1 = math.ceil(ty + sbbox[3]) + 1
+                    tile = Image.new("RGBA", (max(1, x1 - x0), max(1, y1 - y0)), (0, 0, 0, 0))
+                    ImageDraw.Draw(tile).text((tx - x0, ty - y0), txt, font=font_small,
+                                              fill=_col((255, 255, 255)), stroke_width=stroke_w,
+                                              stroke_fill=_col((0, 0, 0)))
+                    scaled_tile = tile.resize(
+                        (max(1, round((x1 - x0) * sx)), max(1, round((y1 - y0) * sy))),
+                        Image.Resampling.LANCZOS)
+                    dx = round(x0 * sx)
+                    dy = out_header_h + round((y0 - header_h) * sy)
+                    sx0, sy0 = max(0, -dx), max(0, -dy)
+                    dst_x, dst_y = max(0, dx), max(0, dy)
+                    if dst_x < text_layer.width and dst_y < text_layer.height and sx0 < scaled_tile.width and sy0 < scaled_tile.height:
+                        text_layer.alpha_composite(scaled_tile, (dst_x, dst_y), (sx0, sy0, scaled_tile.width, scaled_tile.height))
     text_layer.putalpha(text_layer.getchannel("A").point(
         lambda a: round(a * max(0, min(100, text_opacity)) / 100)))
     return Image.alpha_composite(img, text_layer)
