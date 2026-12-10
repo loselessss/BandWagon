@@ -347,8 +347,9 @@ class WorkflowNavigationTest(unittest.TestCase):
         presets = [{'name': 'Very long manufacturer and marker preset ' * 8, 'mw': [100, 50, 25]}]
         with patch('bandwagon.lanes.load_marker_presets', return_value=presets):
             self.win._select_ribbon_tool('manual_lanes')
-            self.win._update_marker_presets()
             self.win._set_lane_kind(self.win.lanes[0], 1, self.win.lane_table.cellWidget(0, 1))
+            self.win._select_ribbon_tool('marker')
+            self.win._update_marker_presets()
         self.win.resize(900, 620); self.win.show(); self.app.processEvents()
         scroll = self.win.lane_settings_scroll
         from PyQt5.QtWidgets import QWidget

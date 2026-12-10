@@ -214,7 +214,9 @@ class RibbonMixin:
         self.workflow_next.setToolTip(tr(next_step if enabled else hint))
         if stage == 3 and getattr(self, '_active_tool', '') == 'quant':
             quant_hint = ('workflow_empty_hint' if not image else
-                          'workflow_stale_hint' if getattr(self, '_analysis_stale', False) else 'quant_workflow_hint')
+                          'workflow_stale_hint' if getattr(self, '_analysis_stale', False) else
+                          'quant_bsa_enter_hint' if any(self._bsa_pending(lane) for lane in self.lanes) else
+                          'quant_workflow_hint')
             self.workflow_hint.setText(tr(quant_hint))
             self.workflow_next.setText(tr('quant_to_results'))
             self.workflow_next.setEnabled(image)
@@ -386,6 +388,7 @@ class RibbonMixin:
                 self.tabs.setCurrentIndex({'results': 2, 'quant': 3, 'memo': 4, 'files': 5}[name])
             self._on_tab_changed(self.tabs.currentIndex())
             if selected in self.lanes: self.gel.selected_lane = selected
+            if name == 'quant': self._focus_pending_bsa_lane()
             title = {'memo':'project_memo_label','files':'workflow_files'}.get(name)
             self.settings_title.setText(tr(title) if title else self.ribbon_tools[name][1].text())
             self.profile_section.setVisible(self.tabs.currentIndex() in (1, 2, 3))

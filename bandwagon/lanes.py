@@ -495,9 +495,10 @@ class LanesMixin:
     def _show_lane_tool(self, name):
         self._clear_lane_width_preview()
         show_detection = name == 'marker'
+        # Marker preset / MW linking belongs to step 3 (where bands exist);
+        # step 2 only names lanes and assigns their types.
         for key, widget in self.lane_tools.items():
-            widget.setVisible(key == name if key != 'marker' else
-                              name in ('manual_lanes', 'lane_list') and any(l.kind == 'marker' for l in self.lanes))
+            widget.setVisible(key == name)
         self.band_basic_box.setVisible(show_detection)
         self.band_settings_box.setVisible(show_detection and self.band_settings_toggle.isChecked())
         self.band_settings_toggle.setVisible(show_detection)
@@ -1022,7 +1023,10 @@ class LanesMixin:
         table.setRowCount(0)
         for lane in sorted((l for l in self.lanes if l.kind in ('sample','bsa')), key=lambda l: l.kind != 'bsa'):
             row = table.rowCount(); table.insertRow(row)
-            name = f'{lane.name}\n{lane.bsa_amount:g} µg' if lane.kind == 'bsa' else lane.name
+            name = lane.name
+            if lane.kind == 'bsa':
+                name = f'{lane.name}\n' + (tr('quant_bsa_unentered') if self._bsa_pending(lane)
+                                           else f'{lane.bsa_amount:g} µg')
             table.setRowHeight(row, 42 if lane.kind == 'bsa' else 30)
             i = self._quant_preview_index(lane)
             vals = lane.peak_volume if self.quant_method.currentData() == 'raw' else lane.peak_area
@@ -1084,6 +1088,31 @@ class LanesMixin:
             self._sync_band_choice(self.lanes[index])
             self.gel.update()
 
+    @staticmethod
+    def _bsa_pending(lane):
+        """A lane typed as BSA whose concentration, volume and amount were
+        never entered. It must not silently count as a 0 ug blank."""
+        return (lane.kind == 'bsa' and lane.bsa_concentration is None
+                and lane.bsa_load is None and not lane.bsa_amount)
+
+    def _focus_pending_bsa_lane(self):
+        """Open BSA quantitation on a lane that still needs its amounts."""
+        selected = self.gel.selected_lane
+        if selected in self.lanes and self._bsa_pending(selected): return
+        first = next((lane for lane in self.lanes if self._bsa_pending(lane)), None)
+        if first is not None:
+            self.gel.selected_lane = first
+            self._on_gel_lane_selected(first)
+
+    def _advance_to_pending_bsa(self, after):
+        """After applying one BSA lane, continue with the next unentered one."""
+        count = len(self.lanes)
+        for step in range(1, count):
+            index = (after + step) % count
+            if self._bsa_pending(self.lanes[index]):
+                self.quant_lane_combo.setCurrentIndex(index)
+                return
+
     def _set_quant_standard(self, enabled):
         index = self.quant_lane_combo.currentIndex()
         if not 0 <= index < len(self.lanes): return
@@ -1097,6 +1126,7 @@ class LanesMixin:
             lane.bsa_amount = self.quant_amount.value()
         self._commit_lanes()
         self._on_gel_lane_selected(self.lanes[index])
+        if enabled: self._advance_to_pending_bsa(index)
 
     def _build_tab_memo(self):
         """정량 탭 바로 옆의 독립 탭 — 프로젝트 저장 시 함께 저장되는
@@ -1729,30 +1759,23 @@ class LanesMixin:
         if not 0 <= idx < len(LANE_KINDS): return
         new_kind = LANE_KINDS[idx]
         if self.ribbon.currentIndex() == 2:
-            # Stage two describes lanes; it must not detect bands or request MW.
+            # Stage two only describes lanes: no band detection, no dialogs and
+            # no layout changes. Marker presets and BSA amounts are entered in
+            # stage three, where bands and calibration inputs are available.
             lane.kind = new_kind
+            number = self.lanes.index(lane) + 1
             if new_kind == 'marker':
                 self.sp_marker_lane.blockSignals(True)
-                self.sp_marker_lane.setValue(self.lanes.index(lane) + 1)
+                self.sp_marker_lane.setValue(number)
                 self.sp_marker_lane.blockSignals(False)
                 self._prepared_marker_pending = True
-                self.lane_tools['marker'].show()
                 self._update_marker_controls()
-                self._suggest_marker_sensitivity()
-                self.marker_preset_combo.setFocus()
-            elif new_kind == 'bsa':
-                conc, ok = QInputDialog.getDouble(self, 'BSA', 'BSA (mg/mL)', lane.bsa_concentration or 0., 0., 10000., 4)
-                if ok:
-                    load, ok = QInputDialog.getDouble(self, 'BSA', 'V (µL)', lane.bsa_load or 1., 0., 10000., 4)
-                if not ok:
-                    lane.kind = old_kind
-                    combo.setCurrentIndex(LANE_KINDS.index(old_kind))
-                    return
-                lane.bsa_concentration, lane.bsa_load, lane.bsa_amount = conc, load, conc*load
-            elif old_kind == 'marker' and self.sp_marker_lane.value() == self.lanes.index(lane) + 1:
+            elif old_kind == 'marker' and self.sp_marker_lane.value() == number:
                 self._prepared_marker_pending = False
             self._compute_mw(); self._refresh_results(); self._commit_lanes()
             self.gel.update()
+            if new_kind in ('marker', 'bsa'):
+                self.status.showMessage(tr(new_kind + '_kind_hint'), 8000)
             return
         if new_kind == "marker" and (
                 getattr(self, "_analysis_stale", False)
@@ -1767,13 +1790,9 @@ class LanesMixin:
         if new_kind == "marker":
             ok = self._edit_marker(lane)
         elif new_kind == "bsa":
-            dlg = QInputDialog(self); dlg.setStyleSheet(_dialog_style()); _no_help_button(dlg)
-            dlg.setWindowTitle(tr("bsa_conc_title")); dlg.setLabelText(tr("bsa_conc_label", name=lane.name))
-            dlg.setInputMode(QInputDialog.DoubleInput)
-            dlg.setDoubleRange(0, 100000); dlg.setDoubleDecimals(2); dlg.setDoubleValue(max(lane.bsa_amount, 1.0))
-            ok = bool(dlg.exec_())
-            if ok:
-                lane.bsa_amount = dlg.doubleValue()
+            # Amounts are entered in the BSA quantitation view, never in a
+            # popup chain triggered by the type drop-down.
+            self.status.showMessage(tr('bsa_kind_hint'), 8000)
         if not ok:
             # 대화상자를 취소했거나(마커 MW 입력/BSA 농도) 밴드가 없어서
             # 입력 자체를 못 연 경우 — 유형이 바뀐 채로 남으면 안 되니 원래
@@ -1990,6 +2009,11 @@ class LanesMixin:
             self.std_view.clear(); self.std_label.setText(tr('quant_review_pending'))
             return
         bsa = [lane for lane in self.lanes if lane.kind == "bsa"]
+        pending = [lane.name for lane in bsa if self._bsa_pending(lane)]
+        if pending:
+            self.std_view.clear()
+            self.std_label.setText(tr('quant_bsa_pending', lanes=', '.join(pending)))
+            return
         vols = [self._selected_volume(lane) for lane in bsa]
         missing = [lane.name for lane, value in zip(bsa, vols) if value is None]
         if missing:

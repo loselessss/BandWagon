@@ -384,6 +384,58 @@ class LaneWorkflowTest(unittest.TestCase):
         finally:
             dialog.deleteLater()
 
+    def test_step_two_type_changes_have_no_popups_or_marker_panel(self):
+        self.win._auto_lanes()
+        marker_box = self.win.lane_tools['marker']
+        self.assertTrue(marker_box.isHidden())
+        with patch('bandwagon.lanes.QInputDialog.getDouble') as amount, \
+                patch('bandwagon.lanes.MarkerDialog') as dialog:
+            self.win.lane_table.cellWidget(0, 1).activated[int].emit(1)
+            self.assertTrue(marker_box.isHidden())
+            self.win.lane_table.cellWidget(1, 1).activated[int].emit(2)
+            self.assertTrue(marker_box.isHidden())
+            amount.assert_not_called(); dialog.assert_not_called()
+        self.assertEqual([lane.kind for lane in self.win.lanes], ['marker', 'bsa'])
+        self.assertTrue(self.win._bsa_pending(self.win.lanes[1]))
+        self.assertEqual(self.win.status.currentMessage(), tr('bsa_kind_hint'))
+        self.win._select_ribbon_tool('marker')
+        self.assertFalse(marker_box.isHidden())
+        self.assertFalse(self.win.btn_marker_setup.isHidden())
+        self.assertEqual(self.win.marker_lane_combo.currentIndex(), 0)
+
+    def test_bsa_lanes_are_entered_in_quantitation_one_after_another(self):
+        self.win._auto_lanes(); self.win.run_analysis()
+        with patch('bandwagon.lanes.QInputDialog.getDouble') as amount:
+            for row in (0, 1):
+                self.win.lane_table.cellWidget(row, 1).activated[int].emit(2)
+            amount.assert_not_called()
+        self.assertEqual(self.win.std_label.text(),
+                         tr('quant_bsa_pending', lanes='Lane 1, Lane 2'))
+        self.win._select_ribbon_tool('quant')
+        self.assertIs(self.win.gel.selected_lane, self.win.lanes[0])
+        self.assertEqual(self.win.workflow_hint.text(), tr('quant_bsa_enter_hint'))
+        self.win.bsa_concentration.setValue(2); self.win.bsa_load.setValue(5)
+        self.win.quant_apply.click()
+        self.assertEqual(self.win.lanes[0].bsa_amount, 10)
+        self.assertFalse(self.win._bsa_pending(self.win.lanes[0]))
+        self.assertEqual(self.win.quant_lane_combo.currentIndex(), 1)
+        self.assertIs(self.win.gel.selected_lane, self.win.lanes[1])
+        self.win.bsa_concentration.setValue(2); self.win.bsa_load.setValue(10)
+        self.win.quant_apply.click()
+        self.assertFalse(any(self.win._bsa_pending(lane) for lane in self.win.lanes))
+        self.assertEqual(self.win.quant_lane_combo.currentIndex(), 1)
+        self.assertNotEqual(self.win.workflow_hint.text(), tr('quant_bsa_enter_hint'))
+
+    def test_legacy_bsa_amount_without_concentration_is_not_pending(self):
+        self.win._auto_lanes()
+        lane = self.win.lanes[0]
+        lane.kind = 'bsa'; lane.bsa_amount = 10
+        self.assertFalse(self.win._bsa_pending(lane))
+        lane.bsa_amount = 0
+        self.assertTrue(self.win._bsa_pending(lane))
+        lane.bsa_concentration, lane.bsa_load = 0., 5.
+        self.assertFalse(self.win._bsa_pending(lane))
+
 
 if __name__ == "__main__":
     unittest.main()
