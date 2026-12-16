@@ -10,7 +10,7 @@ from PyQt5.QtWidgets import (
     QToolBar, QAction, QSizePolicy, QMessageBox, QSplitter, QTableWidget,
     QTableWidgetItem, QHeaderView, QTabWidget, QSpinBox, QDoubleSpinBox,
     QComboBox, QInputDialog, QDialog, QDialogButtonBox, QFormLayout,
-    QScrollArea, QCheckBox,
+    QScrollArea, QCheckBox, QLineEdit,
 )
 from PyQt5.QtCore import Qt, QPoint, QPointF, QRectF, QRect, QSize, pyqtSignal, QTimer, QStandardPaths
 from PyQt5.QtGui import (
@@ -101,6 +101,8 @@ class MarkerDialog(QDialog):
         prow = QHBoxLayout()
         prow.addWidget(QLabel(tr("preset_label")))
         self.preset_combo = QComboBox()
+        self.preset_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.preset_combo.setMinimumContentsLength(14)
         self.preset_combo.addItem(tr("preset_manual_entry"))
         for p in self.presets:
             self.preset_combo.addItem(p["name"])
@@ -116,7 +118,11 @@ class MarkerDialog(QDialog):
         lay.addWidget(self.hint)
 
         self.form = QFormLayout(); self.spins = []; self.match_combos = []
-        for i in range(n):
+        if n is None:
+            self.hint.setText(tr('marker_sequence'))
+            self.sequence = QLineEdit(', '.join(map(str, existing)))
+            self.form.addRow('kDa', self.sequence)
+        for i in range(n or 0):
             sb = QDoubleSpinBox(); sb.setRange(0, 10000); sb.setDecimals(1)
             sb.setValue(existing[i] if i < len(existing) else 0.0)
             self.form.addRow(f"Band {i + 1}:", sb); self.spins.append(sb)
@@ -125,6 +131,15 @@ class MarkerDialog(QDialog):
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
         lay.addWidget(bb)
+
+    def accept(self):
+        if self.n is None:
+            values = self.values()
+            if (sum(v > 0 for v in values) < 2 or
+                    not all(0 <= v <= 10000 for v in values)):
+                self.hint.setText(tr('marker_invalid_sequence'))
+                return
+        super().accept()
 
     def _set_band_row_visible(self, sb, visible):
         """"Band i:" 스핀박스 행(라벨+필드)을 통째로 보이거나 숨긴다.
@@ -139,6 +154,10 @@ class MarkerDialog(QDialog):
             label.setVisible(visible)
 
     def _on_preset_changed(self, idx):
+        if self.n is None:
+            if idx > 0:
+                self.sequence.setText(', '.join(map(str, self.presets[idx - 1]['mw'])))
+            return
         # 기존에 수동매칭용으로 추가했던 행(라벨+콤보)을 먼저 깨끗이 제거
         for combo in self.match_combos:
             row_idx = self.form.getWidgetPosition(combo)[0]
@@ -200,6 +219,11 @@ class MarkerDialog(QDialog):
             self.preset_combo.blockSignals(False)
 
     def values(self):
+        if self.n is None:
+            try:
+                return [float(v) for v in self.sequence.text().replace(',', ' ').split()]
+            except ValueError:
+                return []
         return [s.value() for s in self.spins]
 
 

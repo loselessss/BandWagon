@@ -340,7 +340,12 @@ class GelInteractionsTest(unittest.TestCase):
             win.show()
             self.app.processEvents()
             win._select_ribbon_tool('marker')
+            pos = QPoint(round(win.gel._ix_to_wx(40)), round(win.gel._iy_to_wy(40)))
+            QTest.mouseClick(win.gel, Qt.LeftButton, pos=pos)
+            self.assertEqual(win._active_tool, 'marker')
+            self.assertEqual(win.gel.selected_band, (lane, 0))
             for style, band_index in (("area", 0), ("line", 1)):
+                win._select_ribbon_tool('results')
                 win.gel.band_display_style = style
                 y = 40 if band_index == 0 else 70
                 pos = QPoint(round(win.gel._ix_to_wx(40)), round(win.gel._iy_to_wy(y)))

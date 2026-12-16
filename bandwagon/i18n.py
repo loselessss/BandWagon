@@ -145,7 +145,7 @@ STRINGS = {
         "quant_bsa_pending": "BSA 농도·부피 입력 필요: {lanes}. 레인을 고르고 농도와 부피를 입력한 뒤 'BSA 지정·적용'을 누르세요.",
         "quant_bsa_unentered": "농도·부피 입력 필요",
         "quant_bsa_enter_hint": "BSA로 지정한 레인의 농도(mg/mL)와 부피(µL)를 입력하고 'BSA 지정·적용'을 누르세요. 적용하면 다음 미입력 BSA 레인으로 이동합니다.",
-        "marker_kind_hint": "마커 레인으로 지정했습니다. 프리셋과 MW 연결은 3단계 '밴드 검출·확인'에서 합니다.",
+        "marker_kind_hint": "마커 기준값을 저장했습니다. 밴드 검출 시 자동으로 연결합니다.",
         "bsa_kind_hint": "BSA 레인으로 지정했습니다. 농도·부피는 3단계 'BSA 정량'에서 입력합니다.",
         "marker_candidate": "민감도 {value}: 프리셋과 같은 {count}개 검출. 실제 마커 위치를 확인하세요.",
         "workflow_results": "결과·내보내기",
@@ -160,8 +160,8 @@ STRINGS = {
         "workflow_to_results": "다음: 결과 확인 →",
         "workflow_empty_hint": "이미지를 열거나 붙여넣어 시작하세요. 프로젝트 파일도 열 수 있습니다.",
         "workflow_prepare_hint": "방향을 맞추고 젤을 자른 뒤 곡률·기울기를 보정하세요. 조정값은 즉시 반영되며 Ctrl+Z로 되돌릴 수 있습니다.",
-        "workflow_lanes_hint": "레인 위치와 폭을 잡고 각 레인의 이름·타입을 지정하세요. 마커 프리셋·BSA 값은 다음 단계에서 입력하고, 밴드 검출도 거기서 실행합니다.",
-        "workflow_marker_hint": "검출 조건과 피크 적분 기준선을 선택하고 밴드를 검출한 뒤, 마커 레인의 프리셋을 연결하세요. 옆의 결과 또는 BSA 정량에서 확인할 수 있습니다.",
+        "workflow_lanes_hint": "레인 위치와 폭을 잡고 레인 목록에서 이름과 유형을 지정하세요. 마커를 선택하면 설정창이 열립니다.",
+        "workflow_marker_hint": "검출 후 밴드를 선택해 제외하거나, 밴드 추가를 눌러 범위를 드래그하세요.",
         "workflow_results_hint": "이미지에서 레인·밴드를 고르면 해당 결과로 이동합니다. 복사 옵션에서 내보낼 항목을 선택하세요.",
         "workflow_detect_hint": "레인을 지정하고 밴드 검출을 실행하세요. 상단 단계는 언제든 자유롭게 이동할 수 있습니다.",
         "workflow_stale_hint": "이미지·레인·검출 설정이 바뀌었습니다. 레인·밴드 확인으로 돌아가 밴드를 다시 검출하세요.",
@@ -297,6 +297,7 @@ STRINGS = {
         "lang_switch_restart_msg": "언어 설정이 변경되었습니다.\n프로그램을 다시 시작하면 적용됩니다.",
         "about_title": "{app} 정보",
         "about_version": "버전 v{version}   ·   릴리스 {date}",
+        "about_version_qa": "버전 v{version}",
         "about_author": "제작자: 신상규 with Claude\nGitHub: https://github.com/loselessss/BandWagon",
         "about_license_notice": "오픈소스 라이브러리 사용 — 자세한 라이선스 고지는 '사용법' 창 맨 아래를 참고하세요.",
         "zoom_hint": "마우스 휠로 확대/축소 · 드래그(좌클릭/휠버튼)로 이동",
@@ -412,6 +413,16 @@ STRINGS = {
         "band_style_area": "영역 (경계 박스)",
         "band_style_line": "선 (피크 위치)",
         "btn_run_analysis": "밴드 검출",
+        "reanalyze": "다시 분석",
+        "add_band": "밴드 추가",
+        "exclude_band": "선택 밴드 제외",
+        "spots": "얼룩 억제 (검출만)",
+        "drag_band": "레인 안에서 밴드 위부터 아래까지 드래그하세요.",
+        "pick_band": "밴드를 먼저 클릭하세요.",
+        "invalid_band": "분석 범위 안에서 다른 수동 밴드와 겹치지 않게 지정하세요.",
+        "marker_sequence": "위에서 아래 순서로 kDa를 입력하세요. 쉼표로 구분하고 건너뛸 위치는 0으로 표시하세요.",
+        "marker_invalid_sequence": "0~10000 사이의 숫자를 입력하세요. 양수인 기준값이 두 개 이상 필요합니다.",
+        "marker_mismatch_names": "마커 개수 불일치: {names} · 레인 목록에서 마커를 다시 선택하세요.",
         "ribbon_detect_tip": "2번에서 정한 각 레인 범위에서 밴드를 추출합니다. 이름·타입을 확인한 뒤 실행하세요. 검출 조건이나 레인 범위를 바꾸면 다시 실행합니다.",
         "lane_col_name": "이름",
         "lane_col_type": "유형",
@@ -524,8 +535,8 @@ STRINGS = {
         "status_presets_saved": "마커 프리셋 {n}개 저장됨.",
         "no_lanes_title": "레인 없음",
         "no_lanes_msg": "'레인' 탭에서 레인을 먼저 지정하세요.",
-        "status_analysis_done": "밴드 {n}개 검출 완료 · 정량: 원본 기준 · 다음: 마커 설정 → MW 결과",
-        "status_analysis_done_smear": "밴드 {n}개 검출 완료 (smear {s}개 제외) · 정량: 원본 기준 · 다음: 마커 설정 → MW 결과",
+        "status_analysis_done": "밴드 {n}개 검출 완료 · 정량: 원본 기준",
+        "status_analysis_done_smear": "밴드 {n}개 검출 완료 (smear {s}개 제외) · 정량: 원본 기준",
         "mw_interp_result": "MW 보간(PCHIP)  참고 R²(선형 기준) = {r2:.4f}   (마커 {n_markers}레인, 기준점 {n_points}개)",
         "status_mw_interp_done": "MW 보간 완료  참고 R²={r2:.4f}  (마커 {n_markers}레인)",
         "std_need_more_lanes": "BSA 표준 레인 2개 이상 + 밴드 분석이 필요합니다.",
@@ -694,7 +705,7 @@ STRINGS = {
         "corner_name_bl": "4 좌하",
         "help_html":
             "<h3>기본 흐름</h3>"
-            "<p><b>이미지 준비 → 마커 지정 → 레인·밴드 확인 → 결과·내보내기</b> 순서로 진행합니다. "
+            "<p><b>이미지 준비 → 레인 지정·마커 입력 → 밴드 검출·확인 → 결과·내보내기</b> 순서로 진행합니다. "
             "각 단계는 자유롭게 오갈 수 있고, 오른쪽 아래 다음 버튼으로도 이어갈 수 있습니다.</p>"
 
             "<h3>리본 구성</h3>"
@@ -798,7 +809,7 @@ STRINGS = {
             "함께 바뀝니다<br>"
             "· <b>밴드 표시 방식</b>: '영역'(경계 박스, 기본)과 '선'(피크 위치 한 줄) 중 "
             "고를 수 있습니다 — 표시만 바뀌고 정량값에는 영향이 없습니다<br>"
-            "· 레인 조정 설정 아래의 '밴드 검출'로 밴드를 확인하고 다음 '마커 지정' 단계에서 프리셋과 레인을 선택"
+            "· 레인 목록에서 마커 유형을 선택해 기준값을 입력하고 밴드 검출·확인에서 검출합니다."
             "</p>"
 
             "<h3>결과·내보내기 / 정량</h3>"
@@ -813,7 +824,7 @@ STRINGS = {
 
             "<h3>마커 프리셋</h3>"
             "<p>자주 쓰는 마커(밴드별 분자량)를 등록해두면 다음에 같은 마커를 쓸 때 "
-            "마커 지정 단계에서 프리셋을 골라 자동 입력합니다. 밴드 개수가 다르면 수동으로 매칭할 수 있습니다. "
+            "레인 목록에서 마커를 선택할 때 프리셋으로 입력합니다. 개수가 다르면 대응을 확인하세요. "
             "'내보내기…'/'가져오기…'로 CSV 파일로 백업하거나 다른 컴퓨터/동료와 공유할 수 있습니다.</p>"
 
             "<h3>오픈소스 라이선스 고지</h3>"
@@ -929,7 +940,7 @@ STRINGS = {
         "quant_bsa_pending": "BSA concentration and volume needed: {lanes}. Select each lane, enter both values, then press 'Assign / apply BSA'.",
         "quant_bsa_unentered": "Enter concentration and volume",
         "quant_bsa_enter_hint": "Enter the concentration (mg/mL) and volume (µL) for each lane marked BSA, then press 'Assign / apply BSA'. Applying moves to the next lane that still needs values.",
-        "marker_kind_hint": "Marked as a marker lane. Choose the preset and link MW values in step 3, Detect & review.",
+        "marker_kind_hint": "Marker values saved. They will be linked on detection.",
         "bsa_kind_hint": "Marked as a BSA lane. Enter its concentration and volume in step 3, BSA quantitation.",
         "marker_candidate": "Sensitivity {value}: {count} peaks match the preset count. Verify their positions.",
         "workflow_results": "Results & export",
@@ -944,8 +955,8 @@ STRINGS = {
         "workflow_to_results": "Next: view results →",
         "workflow_empty_hint": "Open or paste an image to start. Saved projects can be opened too.",
         "workflow_prepare_hint": "Set orientation, crop the gel, then correct curvature and shear. Adjustments appear immediately and can be undone with Ctrl+Z.",
-        "workflow_lanes_hint": "Define lane positions, widths, names and types. Marker presets and BSA values are entered in the next step, where bands are detected.",
-        "workflow_marker_hint": "Choose detection settings and the integration baseline, detect bands, then link the marker lane to a preset. View results and BSA quantitation here.",
+        "workflow_lanes_hint": "Set positions and widths, then name and type lanes. Selecting Marker opens its settings.",
+        "workflow_marker_hint": "After detection, select a band to exclude or click Add band and drag its range.",
         "workflow_results_hint": "Select a lane or band on the image to find its result. Choose exported layers in the copy options.",
         "workflow_detect_hint": "Define lanes and detect bands. You can freely visit any step using the top navigation.",
         "workflow_stale_hint": "The image, lanes, or detection settings changed. Return to lanes & bands and run detection again.",
@@ -1081,6 +1092,7 @@ STRINGS = {
         "lang_switch_restart_msg": "The language setting has changed.\nRestart the program for it to take effect.",
         "about_title": "About {app}",
         "about_version": "Version v{version}   ·   Released {date}",
+        "about_version_qa": "Version v{version}",
         "about_author": "Author: Sangkyu Shin with Claude\nGitHub: https://github.com/loselessss/BandWagon",
         "about_license_notice": "Uses open-source libraries — see the bottom of the 'Help' window for full license notices.",
         "zoom_hint": "Mouse wheel to zoom · drag (left-click or middle button) to pan",
@@ -1196,6 +1208,16 @@ STRINGS = {
         "band_style_area": "Area (boundary box)",
         "band_style_line": "Line (peak position)",
         "btn_run_analysis": "Detect bands",
+        "reanalyze": "Reanalyze",
+        "add_band": "Add band",
+        "exclude_band": "Exclude selected",
+        "spots": "Suppress spots (detection only)",
+        "drag_band": "Drag from top to bottom of a band within the lane.",
+        "pick_band": "Click a band first.",
+        "invalid_band": "Stay within the analysis range and avoid other manual bands.",
+        "marker_sequence": "Enter kDa from top to bottom, separated by commas. Use 0 to skip a position.",
+        "marker_invalid_sequence": "Enter values from 0 to 10000 with at least two positive references.",
+        "marker_mismatch_names": "Marker count mismatch: {names}. Reselect Marker in the lane list.",
         "ribbon_detect_tip": "Extract bands from the lanes defined in step two. Check names and types before detecting. Run again after changing detection settings or lane boundaries.",
         "lane_col_name": "Name",
         "lane_col_type": "Type",
@@ -1308,8 +1330,8 @@ STRINGS = {
         "status_presets_saved": "Saved {n} marker preset(s).",
         "no_lanes_title": "No Lanes",
         "no_lanes_msg": "Please assign lanes in the 'Lanes' tab first.",
-        "status_analysis_done": "{n} band(s) detected · Quantitation: source pixels · Next: Marker setup → MW Results",
-        "status_analysis_done_smear": "{n} band(s) detected ({s} smear excluded) · Quantitation: source pixels · Next: Marker setup → MW Results",
+        "status_analysis_done": "{n} band(s) detected · Quantitation: source pixels",
+        "status_analysis_done_smear": "{n} band(s) detected ({s} smear excluded) · Quantitation: source pixels",
         "mw_interp_result": "MW interpolation (PCHIP)  ref. R² (linear) = {r2:.4f}   ({n_markers} marker lane(s), {n_points} reference point(s))",
         "status_mw_interp_done": "MW interpolation done  ref. R²={r2:.4f}  ({n_markers} marker lane(s))",
         "std_need_more_lanes": "Need 2+ BSA standard lanes plus band analysis.",
@@ -1478,7 +1500,7 @@ STRINGS = {
         "corner_name_bl": "4 BL",
         "help_html":
             "<h3>Basic Workflow</h3>"
-            "<p><b>Prepare image → Assign marker → Check lanes &amp; bands → Results &amp; export.</b> "
+            "<p><b>Prepare image → Set lanes and markers → Detect and review → Results &amp; export.</b> "
             "Visit steps freely, or use the next-step button below the settings.</p>"
 
             "<h3>Ribbon Layout</h3>"
@@ -1583,7 +1605,7 @@ STRINGS = {
             "(intensity/volume) change along with this setting too<br>"
             "· <b>Band Display Style</b>: choose 'Area' (boundary box, default) or 'Line' (peak "
             "position only) — this only changes what's drawn, not the quantification<br>"
-            "· Use Detect bands below the lane settings, then choose a preset and lane in Assign marker"
+            "· Select Marker in the lane list to enter references, then detect bands."
             "</p>"
 
             "<h3>Results &amp; Export / Standard Curve</h3>"
@@ -1598,7 +1620,7 @@ STRINGS = {
 
             "<h3>Marker Presets</h3>"
             "<p>Save frequently-used markers (molecular weight per band) so you can fill them in automatically "
-            "next time by selecting a preset in Assign marker. If the band count differs, you can match them manually. "
+            "next time by selecting Marker in the lane list. Check assignments if the count differs. "
             "Use 'Export…'/'Import…' to back them up as a CSV file or share them with another computer or colleague.</p>"
 
             "<h3>Open-Source License Notice</h3>"

@@ -440,6 +440,20 @@ class LanesMixin:
         self.btn_detect_bands.setToolTip(tr('ribbon_detect_tip'))
         self.btn_detect_bands.clicked.connect(lambda _checked=False: self._run_band_detection())
         detect_layout.addWidget(self.btn_detect_bands)
+        self.chk_spots = TickCheckBox(tr('spots'))
+        self.chk_spots.toggled.connect(self._on_document_value_changed)
+        detect_layout.addWidget(self.chk_spots)
+        edits = QHBoxLayout()
+        self.btn_add_band = QPushButton(tr('add_band'))
+        self.btn_add_band.setCheckable(True)
+        self.btn_add_band.toggled.connect(self._toggle_band_add)
+        self.gel.bandAdded.connect(self._add_manual_band)
+        self.btn_exclude_band = QPushButton(tr('exclude_band'))
+        self.btn_exclude_band.clicked.connect(self._exclude_band)
+        for button in (self.btn_add_band, self.btn_exclude_band):
+            button.setStyleSheet(self._btn_css())
+            edits.addWidget(button)
+        detect_layout.addLayout(edits)
         self.marker_review_notice = QLabel(); self.marker_review_notice.setWordWrap(True)
         self.marker_review_notice.setStyleSheet(f'color:{MUTE};font-size:11px;')
         self.btn_marker_review = QPushButton(tr('marker_review_here'))
@@ -495,10 +509,9 @@ class LanesMixin:
     def _show_lane_tool(self, name):
         self._clear_lane_width_preview()
         show_detection = name == 'marker'
-        # Marker preset / MW linking belongs to step 3 (where bands exist);
-        # step 2 only names lanes and assigns their types.
+        # Keep legacy preset widgets for loading older project settings only.
         for key, widget in self.lane_tools.items():
-            widget.setVisible(key == name)
+            widget.setVisible(key == name and key != 'marker')
         self.band_basic_box.setVisible(show_detection)
         self.band_settings_box.setVisible(show_detection and self.band_settings_toggle.isChecked())
         self.band_settings_toggle.setVisible(show_detection)
@@ -699,7 +712,7 @@ class LanesMixin:
                 self._select_ribbon_tool('manual_lanes')
             return
         combo = self.lane_table.cellWidget(row, 1)
-        if self.ribbon.currentIndex() == 2 and self.lanes[row].peaks is not None and not self._analysis_stale:
+        if self.lanes[row].peaks is not None and not self._analysis_stale:
             self._resolve_prepared_marker_here()
             return
         combo.setCurrentIndex(1)
@@ -1183,6 +1196,10 @@ class LanesMixin:
         for d in dicts:
             lane = Lane.from_dict(d)
             old = old_by_geom.get((lane.x1, lane.x2))
+            if old is not None and (old.manual_bands != lane.manual_bands or
+                                    old.excluded_peaks != lane.excluded_peaks):
+                self._analysis_stale = True
+                old = None
             if old is not None:
                 lane.profile = old.profile
                 lane.peaks = old.peaks
@@ -1321,7 +1338,7 @@ class LanesMixin:
         self._renumber_lanes()
         self.gel.set_lanes(self.lanes)
         self._commit_lanes()
-        self.run_analysis()
+        self._mark_analysis_stale()
         self.gel.selected_lane = next(lane for lane in self.lanes
                                       if (lane.x1, lane.x2) == (reference.x1, reference.x2))
         self.gel.update()
@@ -1376,6 +1393,8 @@ class LanesMixin:
             lane.name = saved['name']
             lane.kind = saved['kind']
             lane.marker_mw = list(saved.get('marker_mw', []))
+            lane.manual_bands = [tuple(pair) for pair in saved.get('manual_bands', [])]
+            lane.excluded_peaks = list(saved.get('excluded_peaks', []))
             lane.bsa_amount = saved.get('bsa_amount', 0)
             lane.bsa_concentration = saved.get('bsa_concentration')
             lane.bsa_load = saved.get('bsa_load')
@@ -1722,7 +1741,7 @@ class LanesMixin:
                 self.profile.set_quant_band(None)
                 self.gel.update()
             if getattr(self, '_active_tool', None) == 'marker':
-                self.marker_lane_combo.setCurrentIndex(row)
+                self._update_marker_controls()
             self._update_workflow_state()
 
     def _mark_analysis_stale(self):
@@ -1755,60 +1774,28 @@ class LanesMixin:
         self._update_workflow_state()
 
     def _set_lane_kind(self, lane, idx, combo):
-        old_kind = lane.kind
         if not 0 <= idx < len(LANE_KINDS): return
         new_kind = LANE_KINDS[idx]
-        if self.ribbon.currentIndex() == 2:
-            # Stage two only describes lanes: no band detection, no dialogs and
-            # no layout changes. Marker presets and BSA amounts are entered in
-            # stage three, where bands and calibration inputs are available.
-            lane.kind = new_kind
-            number = self.lanes.index(lane) + 1
-            if new_kind == 'marker':
-                self.sp_marker_lane.blockSignals(True)
-                self.sp_marker_lane.setValue(number)
-                self.sp_marker_lane.blockSignals(False)
-                self._prepared_marker_pending = True
-                self._update_marker_controls()
-            elif old_kind == 'marker' and self.sp_marker_lane.value() == number:
-                self._prepared_marker_pending = False
-            self._compute_mw(); self._refresh_results(); self._commit_lanes()
-            self.gel.update()
-            if new_kind in ('marker', 'bsa'):
-                self.status.showMessage(tr(new_kind + '_kind_hint'), 8000)
-            return
-        if new_kind == "marker" and (
-                getattr(self, "_analysis_stale", False)
-                or any(item.profile is None for item in self.lanes)):
-            # Analyze before changing the kind: cancelling the MW dialog must
-            # leave the original lane type and its calibration intact.
-            if not self.run_analysis():
-                combo.setCurrentIndex(LANE_KINDS.index(old_kind))
-                return
-        lane.kind = new_kind
-        ok = True
-        if new_kind == "marker":
-            ok = self._edit_marker(lane)
-        elif new_kind == "bsa":
-            # Amounts are entered in the BSA quantitation view, never in a
-            # popup chain triggered by the type drop-down.
-            self.status.showMessage(tr('bsa_kind_hint'), 8000)
-        if not ok:
-            # 대화상자를 취소했거나(마커 MW 입력/BSA 농도) 밴드가 없어서
-            # 입력 자체를 못 연 경우 — 유형이 바뀐 채로 남으면 안 되니 원래
-            # 유형으로 되돌린다(콤보 표시도 함께). setCurrentIndex는
-            # activated가 아니라 currentIndexChanged에서만 신호가 나가므로
-            # 여기서 되돌려도 무한 루프에 빠지지 않는다.
-            lane.kind = old_kind
-            combo.setCurrentIndex(LANE_KINDS.index(old_kind))
-            return
-        self.gel.update()
-        self._commit_lanes()
         if new_kind == 'marker':
-            if self._compute_mw():
-                self._refresh_results()
-            else:
-                self.status.showMessage(tr('mw_regression_placeholder'))
+            n = len(lane.peaks) if not self._analysis_stale and lane.peaks is not None else 0
+            dialog = MarkerDialog(n or None, lane.marker_mw, self)
+            if not dialog.exec_():
+                combo.setCurrentIndex(LANE_KINDS.index(lane.kind))
+                return
+            lane.marker_mw = dialog.values()
+            self.sp_marker_lane.blockSignals(True)
+            self.sp_marker_lane.setValue(self.lanes.index(lane) + 1)
+            self.sp_marker_lane.blockSignals(False)
+            self._prepared_marker_pending = False
+        elif lane.kind == 'marker' and self.sp_marker_lane.value() == self.lanes.index(lane) + 1:
+            self._prepared_marker_pending = False
+        lane.kind = new_kind
+        self._compute_mw()
+        self._refresh_results()
+        self._commit_lanes()
+        self.gel.update()
+        if new_kind in ('marker', 'bsa'):
+            self.status.showMessage(tr(new_kind + '_kind_hint'), 8000)
 
     def _edit_marker(self, lane, prepared=False):
         """Apply a matching preset immediately; ask only for manual entry or
@@ -1881,7 +1868,7 @@ class LanesMixin:
         for lane in self.lanes:
             lane.analyze(self._gray_orig, prom, dist, threshold_pct=thresh,
                          y_top=y_top, y_bot=y_bot, smear_max_px=smear_max_px, baseline=baseline,
-                         integration=None if transformed else integration)
+                         suppress_spots=self.chk_spots.isChecked(), integration=None if transformed else integration)
         source = self._quant_source if self._quant_source is not None else self._gray_orig
         if transformed:
             SourceQuantitation(source, operations, not self._quant_uv).apply(
@@ -1910,6 +1897,10 @@ class LanesMixin:
             failed = sum(int(np.count_nonzero(~np.isfinite(l.peak_area))) for l in self.lanes
                          if l.kind != 'hidden' and l.peak_area is not None)
             if failed: self.status.showMessage(self.status.currentMessage() + ' · ' + tr('peak_fits_failed', n=failed))
+        mismatched = [l.name for l in self.lanes if l.kind == 'marker'
+                      and len(l.marker_mw) != len(l.peaks)]
+        if mismatched:
+            self.status.showMessage(tr('marker_mismatch_names', names=', '.join(mismatched)))
         self.gel.animate_detection_refresh()
         if marker_changed: self._commit_lanes()
         return True
@@ -1925,7 +1916,7 @@ class LanesMixin:
         for lane in self.lanes: lane.mw = []
         self.mw_r2_label.setText(tr('mw_regression_placeholder'))
         markers = [l for l in self.lanes if l.kind == "marker"
-                   and l.peaks is not None and len(l.peaks) > 0 and len(l.marker_mw) >= 2]
+                   and l.peaks is not None and len(l.peaks) > 0 and len(l.peaks) == len(l.marker_mw) >= 2]
         if not markers or self._gray_orig is None:
             return False
         H = self._gray_orig.shape[0]
@@ -1970,6 +1961,7 @@ class LanesMixin:
             if lane.peaks is None: continue
             if lane.kind == "marker":
                 # 마커는 사용자가 입력한 절대값이 정답이므로 보간/회귀로 덮어쓰지 않는다.
+                if len(lane.peaks) != len(lane.marker_mw): continue
                 n = min(len(lane.peaks), len(lane.marker_mw))
                 lane.mw = [lane.marker_mw[i] if lane.marker_mw[i] > 0 else None for i in range(n)]
                 lane.mw += [None] * (len(lane.peaks) - n)
@@ -2141,8 +2133,54 @@ class LanesMixin:
             self._update_workflow_state()
         self.gel.update()
 
+    def _toggle_band_add(self, on):
+        self.gel.adding_band = on
+        self.gel._band_start = None
+        self.gel.update()
+        if on:
+            self.status.showMessage(tr('drag_band'))
+
+    def _add_manual_band(self, lane, top, bottom):
+        if self._analysis_stale or lane not in self.lanes or lane.peaks is None: return
+        lo, hi = self.gel.vrange or (0, len(lane.profile) - 1)
+        if (not lo <= top < bottom <= hi or
+                any(a <= bottom and b >= top for a, b in lane.manual_bands)):
+            self.status.showMessage(tr('invalid_band'))
+            return
+        self.btn_add_band.setChecked(False)
+        lane.manual_bands.append((top, bottom))
+        self._apply_band_edit(lane)
+
+    def _exclude_band(self):
+        self.btn_add_band.setChecked(False)
+        lane, index = self.gel.selected_band or (None, None)
+        if (self._analysis_stale or lane not in self.lanes or lane.peaks is None
+                or not 0 <= index < len(lane.peaks)):
+            self.status.showMessage(tr('pick_band'))
+            return
+        bounds = lane.peak_bounds[index]
+        if bounds in lane.manual_bands:
+            lane.manual_bands.remove(bounds)
+        y = int(lane.peaks[index])
+        if y not in lane.excluded_peaks:
+            lane.excluded_peaks.append(y)
+        self._apply_band_edit(lane)
+
+    def _apply_band_edit(self, lane):
+        # Preserve a confirmed BSA selection when editing an unrelated band.
+        y = lane.quant_peak_y
+        if y is not None and (y in lane.excluded_peaks or
+                              any(a <= y <= b for a, b in lane.manual_bands)):
+            lane.quant_peak_y = None
+        if self.run_analysis():
+            self._commit_lanes()
+
     def _on_gel_band_selected(self, lane, band_index):
-        """Jump from a canvas band to its intensity in the analysis table."""
+        if getattr(self, '_active_tool', None) == 'marker':
+            self.gel.selected_lane = lane
+            self.gel.selected_band = (lane, band_index)
+            self.gel.update()
+            return
         if getattr(self, '_active_tool', None) == 'quant':
             self._stage_quant_band(lane, band_index)
             return

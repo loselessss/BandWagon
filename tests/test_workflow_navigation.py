@@ -34,6 +34,30 @@ class WorkflowNavigationTest(unittest.TestCase):
         self.win.close()
         self.app.processEvents()
 
+    def test_source_launcher_only_marks_qa_windows(self):
+        import run
+        from bandwagon.meta import APP_VERSION, QA_VERSION
+        self.assertTrue(self.win.windowTitle().endswith('v' + APP_VERSION))
+        for frozen in (True, False):
+            with patch.object(run.sys, 'frozen', frozen, create=True), \
+                    patch('bandwagon.__main__.main') as main:
+                run._run()
+                main.assert_called_once_with(qa=not frozen)
+        previous = self.app.property('bandwagonQA')
+        self.app.setProperty('bandwagonQA', True)
+        self.addCleanup(self.app.setProperty, 'bandwagonQA', previous)
+        window = Analyzer()
+        try:
+            label = f'v{QA_VERSION} (QA용)'
+            self.assertTrue(window.windowTitle().endswith(label))
+            window._orig = Image.new('RGB', (100, 100))
+            window._after_load('qa.png')
+            window._refresh_title()
+            self.assertTrue(window.windowTitle().endswith(label))
+        finally:
+            window._saved_snapshot = window._project_state_snapshot()
+            window.close()
+
     def choose_pending(self, label):
         clicked = []
         case = self
@@ -56,7 +80,7 @@ class WorkflowNavigationTest(unittest.TestCase):
         self.enterContext(patch.object(self.win, '_box', return_value=ChoiceBox()))
         return clicked
 
-    def test_result_lane_roundtrip_only_detects_after_edit(self):
+    def test_result_lane_roundtrip_requires_explicit_detection_after_edit(self):
         w = self.win
         w._select_ribbon_tool('manual_lanes'); w._auto_lanes()
         self.assertTrue(w.run_analysis())
@@ -75,10 +99,10 @@ class WorkflowNavigationTest(unittest.TestCase):
                     # Undo history reconstructs Lane instances on commit.
                     lane = w.lanes[-1]
                 w.workflow_next.click()
-                self.assertEqual(w._active_tool, 'results')
+                self.assertEqual(w._active_tool, 'marker' if changed else 'results')
                 self.assertIs(w.gel.selected_lane, lane)
                 self.assertEqual((w.gel._zoom, w.gel._pan_x, w.gel._pan_y), (2, 9, 4))
-                self.assertEqual(detect.call_count, int(changed))
+                detect.assert_not_called()
 
     def test_four_steps_connect_detection_marker_results_and_copy(self):
         self.assertEqual(self.win.ribbon.currentIndex(), 1)
@@ -96,17 +120,13 @@ class WorkflowNavigationTest(unittest.TestCase):
         self.win.lane_table.item(1, 0).setText('Ladder')
         combo = self.win.lane_table.cellWidget(1, 1)
         with patch('bandwagon.lanes.MarkerDialog') as dialog:
+            dialog.return_value.values.return_value = [100, 50, 25]
             combo.activated[int].emit(1)
-            dialog.assert_not_called()
+            dialog.assert_called_once()
         self.assertTrue(all(lane.peaks is None for lane in self.win.lanes))
         self.win.workflow_next.click()
         self.assertEqual(self.win.ribbon.currentIndex(), 3)
         self.assertEqual(self.win._active_tool, 'marker')
-        presets = [{'name': 'Workflow ladder', 'mw': [100, 50, 25]}]
-        with patch('bandwagon.lanes.load_marker_presets', return_value=presets):
-            self.win._update_marker_presets()
-        self.win.marker_preset_combo.setCurrentIndex(1)
-        self.win.sp_marker_lane.setValue(2)
         self.win.btn_detect_bands.click()
         self.assertTrue(self.win.workflow_next.isEnabled())
         self.assertEqual(self.win.lanes[1].marker_mw, [100, 50, 25])
@@ -161,9 +181,10 @@ class WorkflowNavigationTest(unittest.TestCase):
         self.win.lane_table.item(1, 0).setText('Standard')
         combo = self.win.lane_table.cellWidget(1, 1)
         with patch.object(self.win, 'run_analysis') as analyze, patch('bandwagon.lanes.MarkerDialog') as dialog:
+            dialog.return_value.values.return_value = [100, 50, 25]
             combo.activated[int].emit(1)
             self.win._auto_lanes()
-            analyze.assert_not_called(); dialog.assert_not_called()
+            analyze.assert_not_called(); dialog.assert_called_once()
         self.assertEqual([lane.name for lane in self.win.lanes], ['Control', 'Standard'])
         self.assertEqual([lane.kind for lane in self.win.lanes], ['sample', 'marker'])
         self.assertTrue(all(lane.peaks is None for lane in self.win.lanes))
@@ -173,7 +194,9 @@ class WorkflowNavigationTest(unittest.TestCase):
         preset = {'name': 'Saved marker', 'mw': [100, 50, 25]}
         self.win.marker_preset_combo.addItem(preset['name'], preset)
         self.win.marker_preset_combo.setCurrentIndex(self.win.marker_preset_combo.count() - 1)
-        self.win.lane_table.cellWidget(0, 1).activated[int].emit(1)
+        with patch('bandwagon.lanes.MarkerDialog') as dialog:
+            dialog.return_value.values.return_value = [100, 50, 25]
+            self.win.lane_table.cellWidget(0, 1).activated[int].emit(1)
         self.win.lane_table.cellWidget(0, 1).activated[int].emit(0)
         self.assertFalse(self.win._prepared_marker_pending)
         self.win.run_analysis()
@@ -347,7 +370,9 @@ class WorkflowNavigationTest(unittest.TestCase):
         presets = [{'name': 'Very long manufacturer and marker preset ' * 8, 'mw': [100, 50, 25]}]
         with patch('bandwagon.lanes.load_marker_presets', return_value=presets):
             self.win._select_ribbon_tool('manual_lanes')
-            self.win._set_lane_kind(self.win.lanes[0], 1, self.win.lane_table.cellWidget(0, 1))
+            with patch('bandwagon.lanes.MarkerDialog') as dialog:
+                dialog.return_value.values.return_value = [100, 50, 25]
+                self.win._set_lane_kind(self.win.lanes[0], 1, self.win.lane_table.cellWidget(0, 1))
             self.win._select_ribbon_tool('marker')
             self.win._update_marker_presets()
         self.win.resize(900, 620); self.win.show(); self.app.processEvents()
@@ -359,7 +384,10 @@ class WorkflowNavigationTest(unittest.TestCase):
         self.assertEqual(scroll.horizontalScrollBar().maximum(), 0, repr(details))
         self.assertTrue(self.win.workflow_next.isVisible())
         for combo in (self.win.marker_preset_combo, self.win.marker_lane_combo):
-            self.assertLessEqual(combo.width(), self.win.lane_settings_scroll.viewport().width())
+            self.assertFalse(combo.isVisible())
+        for button in (self.win.btn_add_band, self.win.btn_exclude_band):
+            self.assertTrue(button.isVisible())
+            self.assertLessEqual(button.width(), scroll.viewport().width())
 
 
 if __name__ == '__main__':

@@ -276,6 +276,9 @@ class GelView(CropToolMixin, QWidget):
     vrangeChanged = pyqtSignal(bool)  # 세로 분석 범위가 (재)지정/조정 완료
     zoomChanged = pyqtSignal(float)  # 현재 줌 배율(1.0 = 100%)
     bandSelected = pyqtSignal(object, int)  # 이미지에서 선택한 (레인, 밴드 번호)
+    bandAdded = pyqtSignal(object, int, int)
+    adding_band = False
+    _band_start = None
     laneSelected = pyqtSignal(object)
     laneRenameRequested = pyqtSignal(object)
     modeChanged = pyqtSignal(str)
@@ -584,6 +587,14 @@ class GelView(CropToolMixin, QWidget):
             return
         if e.button() != Qt.LeftButton:
             return
+        if self.adding_band and self._rect.contains(e.pos()):
+            x, y = self._wpos_to_img(e.x(), e.y())
+            lane = next((l for l in self.lanes if l.kind != 'hidden' and l.x1 <= int(x) <= l.x2), None)
+            if lane is not None:
+                self._band_start = (lane, int(y))
+                self._band_end = e.y()
+                self.update()
+            return
         if self.mode == 'crop':
             self._crop_press(e)
             return
@@ -641,6 +652,10 @@ class GelView(CropToolMixin, QWidget):
             self.setCursor(Qt.ClosedHandCursor)
 
     def mouseMoveEvent(self, e):
+        if self._band_start is not None:
+            self._band_end = e.y()
+            self.update()
+            return
         if self._pan_drag is not None:
             start_wx, start_wy, start_pan_x, start_pan_y = self._pan_drag
             pw, ph = self.width(), self.height()
@@ -728,6 +743,14 @@ class GelView(CropToolMixin, QWidget):
             self.update()
 
     def mouseReleaseEvent(self, e):
+        if self._band_start is not None and e.button() == Qt.LeftButton:
+            lane, start = self._band_start
+            self._band_start = None
+            self.update()
+            if self.adding_band:
+                end = int(self._wpos_to_img(e.x(), e.y())[1])
+                self.bandAdded.emit(lane, min(start, end), max(start, end))
+            return
         if self.mode == 'crop' and e.button() == Qt.LeftButton and self._pan_drag is None:
             self._crop_release(e)
             return
@@ -1068,6 +1091,13 @@ class GelView(CropToolMixin, QWidget):
                 qp.setPen(QColor(CYAN)); qp.drawText(chip, Qt.AlignCenter, names[i])
 
         qp.setPen(QPen(QColor(LINE), 1)); qp.setBrush(Qt.NoBrush); qp.drawRect(r)
+        if self._band_start is not None:
+            lane, y = self._band_start
+            qp.setPen(QPen(QColor(CYAN), 2))
+            qp.setBrush(QColor(0, 180, 255, 65))
+            qp.drawRect(QRectF(QPointF(self._ix_to_wx(lane.x1), self._iy_to_wy(y)),
+                               QPointF(self._ix_to_wx(lane.x2), self._band_end)).normalized())
+            qp.setBrush(Qt.NoBrush)
         if self.mode == 'lane' and self.selected_lane in self.lanes:
             self._draw_lane_edit_highlight(qp, r)
         if self.mode == 'crop':

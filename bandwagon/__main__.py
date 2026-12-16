@@ -39,7 +39,7 @@ def _install_crash_logger():
     sys.excepthook = _hook
 
 
-def main():
+def main(*, qa=False):
     _install_crash_logger()
     # ── HiDPI(4K 등 고해상도 모니터) 지원 ──────────────────────────────
     # QApplication을 만들기 *전에* 설정해야 적용된다. 이 두 속성을 켜면 Qt가
@@ -57,6 +57,7 @@ def main():
     os.environ.setdefault("QT_SCALE_FACTOR_ROUNDING_POLICY", "PassThrough")
 
     app = QApplication(sys.argv)
+    app.setProperty("bandwagonQA", qa)
     app.setApplicationName(APP_NAME)
     app.setStyle("Fusion")
     # 작업표시줄/타이틀바 아이콘: exe 자체에 --icon으로 심은 것과는 별개로,

@@ -13,7 +13,7 @@ from PyQt5.QtWidgets import QMessageBox, QApplication
 from PIL import Image
 
 from .i18n import tr
-from .meta import APP_NAME, APP_VERSION
+from .meta import APP_NAME
 
 
 def recovery_directory():
@@ -166,7 +166,7 @@ class RecoveryMixin:
         self._current_project_path = None
         self._last_dir = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation) or os.path.expanduser("~")
         self._saved_snapshot = None
-        self._base_title = f"{tr('recovery_window_title')} — {APP_NAME} v{APP_VERSION}"
+        self._base_title = f"{tr('recovery_window_title')} — {APP_NAME} v{self._version_label}"
         self._refresh_title()
         return True
 

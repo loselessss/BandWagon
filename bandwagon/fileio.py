@@ -331,6 +331,7 @@ class FileIOMixin:
                 "peak_baseline": self.peak_integral_method.currentData(),
                 "peak_area_settings": self._capture_peak_area_settings(),
                 "smear_max_px": self.sp_smear.value(),
+                "suppress_spots": self.chk_spots.isChecked(),
                 "vrange": list(self.gel.vrange) if self.gel.vrange else None,
             },
         }
@@ -383,7 +384,7 @@ class FileIOMixin:
         self._pristine_quant_source = None
         self._pristine_quant_ops = []
         self._pristine_quant_uv = False
-        self._base_title = f"{name} — {APP_NAME} v{APP_VERSION}"
+        self._base_title = f"{name} — {APP_NAME} v{self._version_label}"
         self._pristine_orig = self._orig.copy()   # 전체 초기화 시 복귀할 기준
         self._reset_session_state()   # _saved_snapshot을 방금 리셋한 상태 기준으로 갱신
         self._select_ribbon_tool('rotate')
@@ -394,7 +395,7 @@ class FileIOMixin:
         _title_timer(app.py)가 주기적으로 부르고, 저장/불러오기 직후에도
         바로 반영되도록 즉시 한 번 더 호출한다."""
         dirty = self._project_state_snapshot() != getattr(self, "_saved_snapshot", None)
-        base = getattr(self, "_base_title", f"{APP_NAME} v{APP_VERSION}")
+        base = getattr(self, "_base_title", f"{APP_NAME} v{self._version_label}")
         self.setWindowTitle(f"* {base}" if dirty else base)
         self._update_workflow_state()
 
@@ -513,6 +514,7 @@ class FileIOMixin:
                 "peak_baseline": self.peak_integral_method.currentData(),
                 "peak_area_settings": self._capture_peak_area_settings(),
                 "smear_max_px": self.sp_smear.value(),
+                "suppress_spots": self.chk_spots.isChecked(),
                 "vrange": list(self.gel.vrange) if self.gel.vrange else None,
             },
             "has_results": any(l.peaks is not None for l in self.lanes),
@@ -626,7 +628,7 @@ class FileIOMixin:
             self._current_project_path = path
             # 제목표시줄이 클립보드/이전 이미지 이름에 머물러 있지 않도록,
             # 저장 성공 시 지금 작업 중인 프로젝트 파일 이름으로 갱신한다.
-            self._base_title = f"{Path(path).name} — {APP_NAME} v{APP_VERSION}"
+            self._base_title = f"{Path(path).name} — {APP_NAME} v{self._version_label}"
             self._saved_snapshot = self._project_state_snapshot()
             self._refresh_title()
             self._add_recent_file(path)
@@ -749,6 +751,7 @@ class FileIOMixin:
                     "peak_baseline": ap.get("peak_baseline", "linear"),
                     "peak_area_settings": ap.get("peak_area_settings"),
                     "smear_max_px": ap.get("smear_max_px", 0),
+                    "suppress_spots": ap.get("suppress_spots", False),
                     "vrange": ap.get("vrange"),
                 },
             })
@@ -859,6 +862,6 @@ class FileIOMixin:
             self._orig = self._display = self._gray_orig = None
             self.gel._pm = None; self.gel.update()
             self._reset_session_state()
-            self._base_title = f"{APP_NAME} v{APP_VERSION}"
+            self._base_title = f"{APP_NAME} v{self._version_label}"
             self._refresh_title()
             self.status.showMessage(tr("status_reset_done"))

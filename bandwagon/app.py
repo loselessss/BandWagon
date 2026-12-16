@@ -22,7 +22,7 @@ from PyQt5.QtGui import QDesktopServices, QKeySequence
 from . import i18n
 from .i18n import tr
 from .theme import *
-from .meta import (APP_NAME, APP_VERSION, RELEASE_DATE, HAS_CV2, PRIVACY_POLICY_URL)
+from .meta import (APP_NAME, APP_VERSION, QA_VERSION, RELEASE_DATE, HAS_CV2, PRIVACY_POLICY_URL)
 from .models import CurveModel
 from .widgets import GelView, ProfileView
 from .dialogs import _dialog_style, _no_help_button
@@ -48,7 +48,9 @@ class Analyzer(RibbonMixin, StyleMixin, GeometryMixin, LanesMixin, FileIOMixin, 
     def __init__(self, path=None, splash=None):
         super().__init__()
         install_quiet_tooltips()
-        self._base_title = f"{APP_NAME} v{APP_VERSION}"
+        self._qa = bool(QApplication.instance().property("bandwagonQA"))
+        self._version_label = f"{QA_VERSION} (QA용)" if self._qa else APP_VERSION
+        self._base_title = f"{APP_NAME} v{self._version_label}"
         self.setWindowTitle(self._base_title)
         self.setMinimumSize(900, 620)
         self.resize(1380, 860)
@@ -527,7 +529,7 @@ class Analyzer(RibbonMixin, StyleMixin, GeometryMixin, LanesMixin, FileIOMixin, 
     def _show_about(self):
         self._info(tr("about_title", app=APP_NAME),
                    f"{APP_NAME}\n"
-                   f"{tr('about_version', version=APP_VERSION, date=RELEASE_DATE)}\n\n"
+                   f"{tr('about_version_qa' if self._qa else 'about_version', version=self._version_label, date=RELEASE_DATE)}\n\n"
                    f"{tr('about_author')}\n\n"
                    f"{tr('about_license_notice')}")
 
@@ -580,7 +582,7 @@ class Analyzer(RibbonMixin, StyleMixin, GeometryMixin, LanesMixin, FileIOMixin, 
         if update is None:
             if manual:
                 self._info(tr("update_title"),
-                           tr("update_current", version=APP_VERSION))
+                           tr("update_current", version=self._version_label))
             return
         if not manual and self._layout_settings.value("updates/skipped_version", "") == update.version:
             return

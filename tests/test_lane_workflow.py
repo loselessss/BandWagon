@@ -84,7 +84,9 @@ class LaneWorkflowTest(unittest.TestCase):
             self.win._auto_lanes()
         before = [(lane.x1, lane.x2) for lane in self.win.lanes]
         self.win.lane_table.item(1, 0).setText('Sample')
-        self.win.lane_table.cellWidget(0, 1).activated[int].emit(1)
+        with patch('bandwagon.lanes.MarkerDialog') as dialog:
+            dialog.return_value.values.return_value = [100, 50, 25]
+            self.win.lane_table.cellWidget(0, 1).activated[int].emit(1)
         after = [(lane.x1, lane.x2) for lane in self.win.lanes]
         self.assertEqual([b-a+1 for a, b in after], [32, 54])
         self.assertEqual(after, before)
@@ -102,7 +104,9 @@ class LaneWorkflowTest(unittest.TestCase):
         self.win.lanes[0].x1 += 2
         self.win._on_lane_edge_changed()
         before = [(lane.x1, lane.x2) for lane in self.win.lanes]
-        self.win.lane_table.cellWidget(0, 1).activated[int].emit(1)
+        with patch('bandwagon.lanes.MarkerDialog') as dialog:
+            dialog.return_value.values.return_value = [100, 50, 25]
+            self.win.lane_table.cellWidget(0, 1).activated[int].emit(1)
         self.assertEqual([(lane.x1, lane.x2) for lane in self.win.lanes], before)
 
     def test_auto_lanes_measure_marker_width_instead_of_image_margin(self):
@@ -139,7 +143,7 @@ class LaneWorkflowTest(unittest.TestCase):
         self.assertEqual(self.win.lanes[0].kind, 'marker')
         self.assertEqual(self.win.lanes[0].marker_mw, [100, 50, 25])
         self.assertIs(self.win.gel.selected_lane, self.win.lanes[0])
-        self.assertTrue(all(lane.profile is not None for lane in self.win.lanes))
+        self.assertTrue(all(lane.profile is None for lane in self.win.lanes))
         after = [lane.to_dict() for lane in self.win.lanes]
         self.win._undo()
         self.assertEqual([lane.to_dict() for lane in self.win.lanes], previous)
@@ -180,6 +184,51 @@ class LaneWorkflowTest(unittest.TestCase):
         self.win._on_lane_added(10, 59)
         return self.win.lanes[0]
 
+    def test_edit_bands_then_reanalyze(self):
+        w = self.win
+        w._auto_lanes()
+        w._select_ribbon_tool('marker')
+        w.btn_detect_bands.click()
+        lane, other = w.lanes
+        peaks = list(other.peaks)
+        w._on_gel_band_selected(lane, 1)
+        w.btn_exclude_band.click()
+        self.assertEqual(w._active_tool, 'marker')
+        self.assertEqual(len(w.lanes[0].peaks), 2)
+        w.btn_add_band.click()
+        w.gel.bandAdded.emit(w.lanes[0], 5, 11)
+        w.btn_detect_bands.click()
+        self.assertEqual(w.lanes[0].peak_bounds[0], (5, 11))
+        self.assertEqual(len(w.lanes[0].peaks), 3)
+        self.assertEqual(list(w.lanes[1].peaks), peaks)
+        clone = Lane.from_dict(w.lanes[0].to_dict())
+        self.assertEqual(clone.manual_bands, [(5, 11)])
+        self.assertEqual(len(clone.excluded_peaks), 1)
+        w._undo()
+        self.assertFalse(w.lanes[0].manual_bands)
+        self.assertTrue(w._analysis_stale)
+
+    def test_spot_filter_keeps_raw_profile(self):
+        image = np.full((120, 20), 220)
+        image[20:23, :4] = 0
+        image[65:70, :] = 50
+        lane = Lane(0, 0, 19)
+        lane.analyze(image, 10, 5)
+        self.assertEqual(len(lane.peaks), 2)
+        raw = lane.profile.copy()
+        lane.analyze(image, 10, 5, suppress_spots=True)
+        self.assertEqual(len(lane.peaks), 1)
+        np.testing.assert_array_equal(raw, lane.profile)
+
+    def test_pre_detection_dialog(self):
+        from bandwagon.dialogs import MarkerDialog
+        dialog = MarkerDialog(None, [100, 50], self.win)
+        self.assertEqual(dialog.values(), [100, 50])
+        dialog.sequence.setText('100, 0, 25')
+        dialog.accept()
+        self.assertTrue(dialog.result())
+        self.assertEqual(dialog.values(), [100, 0, 25])
+
     def choose_marker(self):
         self.win._select_ribbon_tool('marker')
         combo = self.win.lane_table.cellWidget(0, 1)
@@ -198,13 +247,15 @@ class LaneWorkflowTest(unittest.TestCase):
         self.assertEqual(self.win.lane_table.rowCount(), 2)
         self.assertEqual(self.win.ribbon.currentIndex(), 2)
 
-    def test_marker_selection_analyzes_manual_lane_and_opens_mw(self):
+    def test_marker_selection_prepares_manual_lane_before_detection(self):
         self.add_manual_lane()
         with patch("bandwagon.lanes.MarkerDialog") as dialog:
             dialog.return_value.exec_.return_value = 1
             dialog.return_value.values.return_value = [100, 50, 25]
             self.choose_marker()
-            self.assertEqual(dialog.call_args.args[0], 3)
+            self.assertIsNone(dialog.call_args.args[0])
+        self.assertIsNone(self.win.lanes[0].peaks)
+        self.win.run_analysis()
         lane = self.win.lanes[0]
         self.assertEqual(lane.kind, "marker")
         self.assertEqual(lane.marker_mw, [100, 50, 25])
@@ -212,7 +263,7 @@ class LaneWorkflowTest(unittest.TestCase):
         self.assertEqual(self.win.result_table.rowCount(), 3)
         self.assertEqual(self.win.ribbon.currentIndex(), 3)
 
-    def test_marker_selection_reanalyzes_stale_results(self):
+    def test_marker_selection_keeps_stale_results_pending(self):
         self.add_manual_lane()
         self.win.run_analysis()
         self.win.sp_prom.setValue(self.win.sp_prom.value() - 1)
@@ -221,9 +272,9 @@ class LaneWorkflowTest(unittest.TestCase):
                 patch("bandwagon.lanes.MarkerDialog") as dialog:
             dialog.return_value.exec_.return_value = 0
             self.choose_marker()
-            analyze.assert_called_once()
+            analyze.assert_not_called()
             dialog.assert_called_once()
-        self.assertFalse(self.win._analysis_stale)
+        self.assertTrue(self.win._analysis_stale)
         self.assertEqual(self.win.lanes[0].kind, "sample")
 
     def test_marker_cancel_keeps_original_type_and_can_reopen(self):
@@ -248,9 +299,10 @@ class LaneWorkflowTest(unittest.TestCase):
         self.add_manual_lane()
         with patch.object(self.win, "_info") as info, \
                 patch("bandwagon.lanes.MarkerDialog") as dialog:
+            dialog.return_value.exec_.return_value = 0
             self.choose_marker()
-            dialog.assert_not_called()
-            info.assert_called_once_with(tr("no_bands_title"), tr("no_bands_run_analysis_msg"))
+            dialog.assert_called_once()
+            info.assert_not_called()
         self.assertEqual(self.win.lanes[0].kind, "sample")
         self.assertEqual(self.win.lane_table.cellWidget(0, 1).currentIndex(), 0)
 
@@ -319,7 +371,7 @@ class LaneWorkflowTest(unittest.TestCase):
             self.assertTrue(self.win._analysis_stale)
             with patch.object(self.win, 'run_analysis', wraps=self.win.run_analysis) as analyze, \
                     patch('bandwagon.lanes.MarkerDialog') as dialog:
-                self.win.btn_marker_setup.click()
+                self.win.btn_detect_bands.click()
                 analyze.assert_called_once()
                 dialog.assert_not_called()
             self.assertEqual(self.win.lanes[0].marker_mw, [100, 50, 25])
@@ -340,7 +392,7 @@ class LaneWorkflowTest(unittest.TestCase):
                 self.assertEqual(dialog.values(), [100, 25, 0])
                 return 0
             with patch.object(MarkerDialog, 'exec_', cancel):
-                self.win.btn_marker_setup.click()
+                self.win._resolve_prepared_marker_here()
             self.assertEqual(self.win.lanes[0].kind, 'sample')
             self.assertEqual(self.win.lanes[0].marker_mw, [])
             self.assertEqual(self.win.marker_preset_combo.currentText(), 'Short ladder')
@@ -384,23 +436,24 @@ class LaneWorkflowTest(unittest.TestCase):
         finally:
             dialog.deleteLater()
 
-    def test_step_two_type_changes_have_no_popups_or_marker_panel(self):
+    def test_marker_dialog_only_for_marker_not_bsa(self):
         self.win._auto_lanes()
         marker_box = self.win.lane_tools['marker']
         self.assertTrue(marker_box.isHidden())
         with patch('bandwagon.lanes.QInputDialog.getDouble') as amount, \
                 patch('bandwagon.lanes.MarkerDialog') as dialog:
+            dialog.return_value.values.return_value = [100, 50, 25]
             self.win.lane_table.cellWidget(0, 1).activated[int].emit(1)
             self.assertTrue(marker_box.isHidden())
             self.win.lane_table.cellWidget(1, 1).activated[int].emit(2)
             self.assertTrue(marker_box.isHidden())
-            amount.assert_not_called(); dialog.assert_not_called()
+            amount.assert_not_called(); dialog.assert_called_once()
         self.assertEqual([lane.kind for lane in self.win.lanes], ['marker', 'bsa'])
         self.assertTrue(self.win._bsa_pending(self.win.lanes[1]))
         self.assertEqual(self.win.status.currentMessage(), tr('bsa_kind_hint'))
         self.win._select_ribbon_tool('marker')
-        self.assertFalse(marker_box.isHidden())
-        self.assertFalse(self.win.btn_marker_setup.isHidden())
+        self.assertTrue(marker_box.isHidden())
+        self.assertFalse(self.win.btn_marker_setup.isVisible())
         self.assertEqual(self.win.marker_lane_combo.currentIndex(), 0)
 
     def test_bsa_lanes_are_entered_in_quantitation_one_after_another(self):

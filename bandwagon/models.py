@@ -97,6 +97,8 @@ class Lane:
         self.name = f"Lane {idx + 1}"
         self.kind = "sample"
         self.marker_mw = []
+        self.excluded_peaks = []
+        self.manual_bands = []
         self.bsa_amount = 0.0
         self.bsa_concentration = None
         self.bsa_load = None
@@ -140,6 +142,8 @@ class Lane:
             "idx": self.idx, "x1": self.x1, "x2": self.x2,
             "name": self.name, "kind": self.kind,
             "marker_mw": list(self.marker_mw), "bsa_amount": self.bsa_amount,
+            "excluded_peaks": list(self.excluded_peaks),
+            "manual_bands": [list(pair) for pair in self.manual_bands],
             "bsa_concentration": self.bsa_concentration, "bsa_load": self.bsa_load,
             "quant_peak_y": self.quant_peak_y,
             "quant_load": self.quant_load, "quant_dilution": self.quant_dilution,
@@ -153,6 +157,8 @@ class Lane:
         lane.kind = d.get("kind", "sample")
         if lane.kind not in ('sample', 'marker', 'bsa', 'hidden'): lane.kind = 'sample'
         lane.marker_mw = list(d.get("marker_mw", []))
+        lane.excluded_peaks = [int(y) for y in d.get('excluded_peaks', [])]
+        lane.manual_bands = [(int(a), int(b)) for a, b in d.get('manual_bands', [])]
         lane.bsa_amount = float(d.get("bsa_amount", 0.0))
         for key in ('bsa_concentration', 'bsa_load', 'quant_peak_y', 'quant_load', 'quant_dilution'):
             setattr(lane, key, d.get(key))
@@ -160,7 +166,8 @@ class Lane:
         return lane
 
     def analyze(self, gray_orig, prominence, distance, threshold_pct=40,
-                y_top=None, y_bot=None, smear_max_px=0, baseline='linear', integration=None):
+                y_top=None, y_bot=None, smear_max_px=0, baseline='linear', integration=None,
+                suppress_spots=False):
         """검출 좌표계의 그레이스케일에서 프로파일·밴드·임시 volume 계산.
         느리게 변하는 배경/넓은 번짐을 분리한 신호에서 피크와 경계를 찾고,
         편집이 있으면 호출자가 SourceQuantitation으로 원본 픽셀의
@@ -194,6 +201,9 @@ class Lane:
         # range. Detect on net signal, but integrate the original intensities.
         # Opening removes broad plateaus without turning their edges into bands.
         section = self.profile[y0:y1 + 1]
+        if suppress_spots:
+            # Only the detector uses the transverse median, never integration.
+            section = 255.0 - np.median(strip[y0:y1 + 1], axis=1)
         window = max(15, int(len(section) * .12) | 1)
         smooth = gaussian_filter1d(section, .7, mode='nearest')
         background = grey_opening(smooth, size=window, mode='nearest')
@@ -254,6 +264,34 @@ class Lane:
                 peak_area = peak_area[keep]
                 peak_volume = peak_volume[keep]
                 peak_bounds = [b for b, k in zip(peak_bounds, keep) if k]
+
+        if self.excluded_peaks or self.manual_bands:
+            # Manual intervals take precedence; never integrate a pixel twice.
+            bands = []
+            for a, b in sorted(self.manual_bands):
+                if y0 <= a < b <= y1 and (not bands or a > bands[-1][1][1]):
+                    center = (a + b) // 2
+                    bands.append((center, (a, b), prof[center]))
+            manual = tuple(bands)
+            for p, (a, b), strength in zip(peaks, peak_bounds, self.peak_prom):
+                if any(a <= y <= b and abs(y - p) <= 2 for y in self.excluded_peaks):
+                    continue
+                for _, (top, bottom), _ in manual:
+                    if p < top:
+                        b = min(b, top - 1)
+                    elif p > bottom:
+                        a = max(a, bottom + 1)
+                    else:
+                        break
+                else:
+                    if a < b:
+                        bands.append((p, (a, b), strength))
+            bands.sort()
+            peaks = np.array([p for p, _, _ in bands], dtype=int)
+            peak_bounds = [bounds for _, bounds, _ in bands]
+            self.peak_prom = np.array([v for _, _, v in bands])
+            peak_area = np.zeros(len(bands))
+            peak_volume = np.zeros(len(bands))
 
         self.peaks = peaks
         self.peak_bounds = peak_bounds

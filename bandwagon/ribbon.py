@@ -187,6 +187,13 @@ class RibbonMixin:
         image = self._orig is not None
         detected = any(lane.kind != 'hidden' and lane.peaks is not None and len(lane.peaks) for lane in self.lanes)
         fresh = detected and not getattr(self, '_analysis_stale', False)
+        reviewed = any(l.peaks is not None for l in self.lanes)
+        editable = reviewed and not getattr(self, '_analysis_stale', False)
+        self.btn_detect_bands.setText(tr('reanalyze' if reviewed else 'btn_run_analysis'))
+        self.btn_add_band.setEnabled(editable)
+        self.btn_exclude_band.setEnabled(fresh)
+        if self._active_tool != 'marker' or not editable:
+            self.btn_add_band.setChecked(False)
         calibrated = fresh and any(lane.kind == 'marker' and
             sum(value is not None and value > 0 for value in lane.mw) >= 2 for lane in self.lanes)
         tool = self._active_tool
@@ -224,7 +231,7 @@ class RibbonMixin:
         selected = self.gel.selected_lane
         self.edit_result_lane.setEnabled(selected is not None and selected in self.lanes)
         if stage == 2 and getattr(self, '_return_from_lane_edit', False):
-            label = 'redetect_to_results' if self._analysis_stale else 'return_to_results'
+            label = 'workflow_to_marker' if self._analysis_stale else 'return_to_results'
             self.workflow_next.setText(tr(label))
             self.workflow_next.setToolTip(tr(label))
             self.workflow_next.setEnabled(bool(self.lanes))
@@ -259,7 +266,9 @@ class RibbonMixin:
         stage = self.ribbon.currentIndex()
         if stage == 2 and getattr(self, '_return_from_lane_edit', False):
             lane = self.gel.selected_lane
-            if self._analysis_stale and not self.run_analysis(): return
+            if self._analysis_stale:
+                self._select_ribbon_tool('marker')
+                return
             self._select_ribbon_tool('results')
             if lane in self.lanes:
                 self._on_gel_lane_selected(lane)
