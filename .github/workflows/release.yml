@@ -105,7 +105,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          .venv-build\Scripts\python.exe -m unittest discover -s tests -v
+          .venv-build\Scripts\python.exe -X faulthandler -m scripts.run_qt_tests discover -s tests -v
           if ($LASTEXITCODE -ne 0) { throw 'Release regression tests failed.' }
 
       - name: Package versioned and latest assets
