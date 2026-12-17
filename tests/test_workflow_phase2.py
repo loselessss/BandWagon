@@ -194,6 +194,9 @@ class WorkflowPhase2Test(unittest.TestCase):
         scroll = w.tabs.currentWidget()
         self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
         self.assertLessEqual(w.quant_review.width(), scroll.viewport().width())
+        w.quant_sample_box.setChecked(True)
+        self.app.processEvents()
+        self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
 
     def test_sample_stock_result_requires_explicit_inputs(self):
         w = self.win
