@@ -1121,7 +1121,7 @@ class GeometryMixin:
             "band_display_style": self._band_display_style,
             "mw_extrapolate": self.chk_mw_extrapolate.isChecked(),
             "analysis_params": {
-                "prominence": self.sp_prom.value(),
+                "band_sensitivity": self.sp_prom.value(),
                 "lane_sensitivity": self.sp_lane_sensitivity.value(),
                 "quant_method": self.quant_method.currentData(),
                 "lane_xrange": self._lane_xrange(),
@@ -1216,7 +1216,7 @@ class GeometryMixin:
 
             ap = snapshot.get("analysis_params") or {}
             self.chk_mw_extrapolate.setChecked(bool(snapshot.get('mw_extrapolate', False)))
-            self.sp_prom.setValue(int(ap.get("prominence", 90)))
+            self.sp_prom.setValue(float(ap.get("band_sensitivity", 50)))
             self.sp_lane_sensitivity.setValue(int(ap.get('lane_sensitivity', 50)))
             self.quant_method.setCurrentIndex(int(ap.get('quant_method') == 'raw'))
             if self._orig is not None:

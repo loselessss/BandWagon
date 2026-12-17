@@ -28,7 +28,7 @@ from .i18n import tr
 from .theme import *
 from .meta import APP_NAME, APP_VERSION, GELPROJ_FORMAT_VERSION
 from .imaging import copy_pil_image_to_clipboard
-from .models import CurveModel, Lane
+from .models import CurveModel, Lane, band_prominence, project_band_sensitivity
 from .dialogs import _dialog_style
 from .export_dialog import ExportDialog, render_export
 
@@ -322,7 +322,7 @@ class FileIOMixin:
             "lanes": [lane.to_dict() for lane in self.lanes],
             "memo": self.memo_edit.toPlainText(),
             "analysis_params": {
-                "prominence": self.sp_prom.value(),
+                "band_sensitivity": self.sp_prom.value(),
                 "lane_sensitivity": self.sp_lane_sensitivity.value(),
                 "quant_method": self.quant_method.currentData(),
                 "lane_xrange": self._lane_xrange(),
@@ -505,7 +505,8 @@ class FileIOMixin:
             "lanes": [lane.to_dict() for lane in self.lanes],
             "memo": self.memo_edit.toPlainText(),
             "analysis_params": {
-                "prominence": self.sp_prom.value(),
+                "band_sensitivity": self.sp_prom.value(),
+                "prominence": round(101 - band_prominence(self.sp_prom.value())),
                 "lane_sensitivity": self.sp_lane_sensitivity.value(),
                 "quant_method": self.quant_method.currentData(),
                 "lane_xrange": self._lane_xrange(),
@@ -742,7 +743,7 @@ class FileIOMixin:
                 "band_display_style": project.get("band_display_style", "area"),
                 "mw_extrapolate": project.get('mw_extrapolate', False),
                 "analysis_params": {
-                    "prominence": ap.get("prominence", 90),
+                    "band_sensitivity": project_band_sensitivity(ap),
                     "lane_sensitivity": ap.get('lane_sensitivity', 50),
                     "quant_method": ap.get('quant_method', 'peak_area'),
                     "lane_xrange": ap.get('lane_xrange'),

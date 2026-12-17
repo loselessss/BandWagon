@@ -192,7 +192,9 @@ class RibbonMixin:
         self.btn_detect_bands.setText(tr('reanalyze' if reviewed else 'btn_run_analysis'))
         self.btn_add_band.setEnabled(editable)
         self.btn_exclude_band.setEnabled(fresh)
-        if self._active_tool != 'marker' or not editable:
+        self.gel.band_editable = self._active_tool == 'marker' and editable
+        if not self.gel.band_editable:
+            self.gel._band_start = None
             self.btn_add_band.setChecked(False)
         calibrated = fresh and any(lane.kind == 'marker' and
             sum(value is not None and value > 0 for value in lane.mw) >= 2 for lane in self.lanes)

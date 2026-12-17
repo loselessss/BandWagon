@@ -277,6 +277,9 @@ class GelView(CropToolMixin, QWidget):
     zoomChanged = pyqtSignal(float)  # 현재 줌 배율(1.0 = 100%)
     bandSelected = pyqtSignal(object, int)  # 이미지에서 선택한 (레인, 밴드 번호)
     bandAdded = pyqtSignal(object, int, int)
+    bandExcludeRequested = pyqtSignal()
+    bandEditCancelled = pyqtSignal()
+    band_editable = False
     adding_band = False
     _band_start = None
     laneSelected = pyqtSignal(object)
@@ -578,16 +581,43 @@ class GelView(CropToolMixin, QWidget):
                     best, best_distance = (lane, index), distance
         return best
 
+    def keyPressEvent(self, e):
+        if self.band_editable and self.mode == 'view' and not e.isAutoRepeat():
+            if e.key() == Qt.Key_Escape and (self.adding_band or self._band_start):
+                self._band_start = None
+                self.bandEditCancelled.emit()
+                self.update()
+                return
+            if (e.key() == Qt.Key_Delete and not e.modifiers() and self.show_overlay
+                    and self.selected_band and not self.adding_band and not self._band_start):
+                self.bandExcludeRequested.emit()
+                return
+        super().keyPressEvent(e)
+
     def mousePressEvent(self, e):
         if self._pm is None:
             return
+        editing = self.band_editable and self.mode == 'view' and self.show_overlay
+        if editing and e.button() == Qt.RightButton:
+            if self.adding_band or self._band_start:
+                self._band_start = None
+                self.bandEditCancelled.emit()
+                self.update()
+                return
+            hit = self._band_hit(e.x(), e.y())
+            if hit is not None:
+                self.selected_band = hit
+                self.bandExcludeRequested.emit()
+            return
+        if editing and e.button() == Qt.LeftButton:
+            self.setFocus(Qt.MouseFocusReason)
         if e.button() == Qt.MiddleButton:
             self._pan_drag = (e.x(), e.y(), self._pan_x, self._pan_y)
             self.setCursor(Qt.ClosedHandCursor)
             return
         if e.button() != Qt.LeftButton:
             return
-        if self.adding_band and self._rect.contains(e.pos()):
+        if (self.adding_band or (editing and e.modifiers() == Qt.ShiftModifier)) and self._rect.contains(e.pos()):
             x, y = self._wpos_to_img(e.x(), e.y())
             lane = next((l for l in self.lanes if l.kind != 'hidden' and l.x1 <= int(x) <= l.x2), None)
             if lane is not None:
@@ -747,7 +777,7 @@ class GelView(CropToolMixin, QWidget):
             lane, start = self._band_start
             self._band_start = None
             self.update()
-            if self.adding_band:
+            if self.band_editable and self.mode == 'view':
                 end = int(self._wpos_to_img(e.x(), e.y())[1])
                 self.bandAdded.emit(lane, min(start, end), max(start, end))
             return

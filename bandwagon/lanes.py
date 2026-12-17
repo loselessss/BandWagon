@@ -19,11 +19,12 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtCore import Qt, QTimer, QEvent, QSize, pyqtSignal
 
 from .i18n import tr
-from .imaging import lane_boundary_signal
+from .imaging import lane_boundary_signal, suppress_lane_bubbles
 from .fluent_icons import icon
 from .theme import *
-from .models import Lane
-from .lane_geometry import valid_lane_spans, regular_lane_spans, signal_lane_spans, resize_lane_spans
+from .models import Lane, band_prominence
+from .lane_geometry import (valid_lane_spans, regular_lane_spans, signal_lane_spans,
+                            resize_lane_spans, marker_grid_spans)
 from .widgets import StdCurveView, FineSlider
 from .checkbox import TickCheckBox
 from .dialogs import MarkerDialog, MarkerPresetManager, _dialog_style, _no_help_button
@@ -162,6 +163,11 @@ class LanesMixin:
         auto = QPushButton(tr("btn_auto_detect_lanes")); auto.clicked.connect(self._auto_lanes)
         auto.setStyleSheet(self._btn_css())
         h.addWidget(auto)
+        self.btn_marker_grid = QPushButton(tr('marker_grid'))
+        self.btn_marker_grid.setStyleSheet(self._btn_css())
+        self.btn_marker_grid.clicked.connect(lambda: self._auto_lanes(use_marker=True))
+        self.btn_marker_grid.hide()
+        h.addWidget(self.btn_marker_grid)
         h.addWidget(QLabel(tr('lane_width_scale')))
         self.lane_width_slider = QSlider(Qt.Horizontal)
         self.lane_width_slider.setRange(50, 250)
@@ -277,7 +283,9 @@ class LanesMixin:
             lambda expanded: details_toggle.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow))
         f = QFormLayout(det_box)
         f.setRowWrapPolicy(QFormLayout.WrapLongRows)
-        self.sp_prom = QSpinBox(); self.sp_prom.setRange(1, 100); self.sp_prom.setValue(90)
+        self.sp_prom = QDoubleSpinBox()
+        self.sp_prom.setDecimals(2)  # Preserve pre-2.13 sensitivity on project load.
+        self.sp_prom.setRange(1, 100); self.sp_prom.setValue(50)
         self.sp_prom.setStyleSheet(self._spin_css())
         self.sp_prom.setToolTip(tr("sensitivity_tip"))
         self.sp_dist = QSpinBox(); self.sp_dist.setRange(1, 50); self.sp_dist.setValue(6); self.sp_dist.setStyleSheet(self._spin_css())
@@ -448,6 +456,8 @@ class LanesMixin:
         self.btn_add_band.setCheckable(True)
         self.btn_add_band.toggled.connect(self._toggle_band_add)
         self.gel.bandAdded.connect(self._add_manual_band)
+        self.gel.bandExcludeRequested.connect(self._exclude_band)
+        self.gel.bandEditCancelled.connect(lambda: self.btn_add_band.setChecked(False))
         self.btn_exclude_band = QPushButton(tr('exclude_band'))
         self.btn_exclude_band.clicked.connect(self._exclude_band)
         for button in (self.btn_add_band, self.btn_exclude_band):
@@ -614,9 +624,9 @@ class LanesMixin:
         top, bottom = self.gel.vrange or (None, None)
         current = self.sp_prom.value()
         for value in sorted({current, 1, *range(5, 101, 5)}, key=lambda v:(abs(v-current),v)):
-            probe.analyze(self._gray_orig, 101-value, self.sp_dist.value(),
+            probe.analyze(self._gray_orig, band_prominence(value), self.sp_dist.value(),
                           threshold_pct=self.sl_band_thresh.value(), y_top=top, y_bot=bottom,
-                          smear_max_px=self.sp_smear.value())
+                          smear_max_px=self.sp_smear.value(), suppress_spots=self.chk_spots.isChecked())
             if probe.peaks is not None and len(probe.peaks) == len(preset['mw']):
                 self.sp_prom.setValue(value)
                 self.marker_setup_status.setText(tr('marker_candidate', value=value, count=len(probe.peaks)))
@@ -1196,11 +1206,18 @@ class LanesMixin:
         for d in dicts:
             lane = Lane.from_dict(d)
             old = old_by_geom.get((lane.x1, lane.x2))
+            # Handles mutate the lane in place before history is committed.
+            # Its current span alone does not identify its measured pixels.
+            if old is not None and old.analysis_key is not None and old.analysis_key[0] != (lane.x1, lane.x2):
+                old = None
+            if old is None and any(l.peaks is not None for l in self.lanes):
+                self._analysis_stale = True
             if old is not None and (old.manual_bands != lane.manual_bands or
                                     old.excluded_peaks != lane.excluded_peaks):
                 self._analysis_stale = True
                 old = None
             if old is not None:
+                lane.analysis_key = old.analysis_key
                 lane.profile = old.profile
                 lane.peaks = old.peaks
                 lane.peak_area = old.peak_area
@@ -1249,24 +1266,13 @@ class LanesMixin:
         """레인 경계를 드래그해 폭을 조정하거나, 레인 라벨을 드래그해 위치를
         옮긴 뒤 호출. 레인 구성이 바뀌었으므로 기존 밴드 분석 결과는 무효화한다."""
         selected = self.gel.selected_lane
-        self._mark_analysis_stale()
-        for lane in self.lanes:
-            lane.peaks = None
-            lane.peak_area = None
-            lane.peak_volume = None
-            lane.peak_prom = None
-            lane.peak_bounds = None
-            lane.quant_traces = None
-            lane.mw = []
-        self.gel.set_lanes(self.lanes)
-        self.profile.set_lanes([])
-        self.result_table.setRowCount(0)
-        self._rebuild_lane_table()
-        if selected in self.lanes:
-            self._on_gel_lane_selected(selected)
-            self.gel.selected_lane = selected
-        self.status.showMessage(tr("status_lane_changed_reanalyze"))
+        row = self.lanes.index(selected) if selected in self.lanes else None
+        self.gel.selected_band = None
+        self._analysis_stale = True
         self._commit_lanes()
+        if row is not None:
+            self._on_gel_lane_selected(self.lanes[row])
+        self.status.showMessage(tr("status_lane_changed_reanalyze"))
 
     def _lane_widths_at(self, percent):
         spans = [(lane.x1, lane.x2) for lane in self.lanes]
@@ -1345,7 +1351,7 @@ class LanesMixin:
         self.status.showMessage(tr('status_reference_lanes', n=count,
                                     width=reference.x2 - reference.x1 + 1))
 
-    def _auto_lanes(self):
+    def _auto_lanes(self, *, use_marker=False):
         """배경 보정 및 행별 정규화한 신호에서 레인 경계를 자동 검출.
         레인 개수를 폭으로 균등 분할한 뒤 경계를 신호가 약한 지점(골)으로
         살짝 보정한다 — 항상 정확히 N개가 나오는 게 목표이며, 세밀한 경계는
@@ -1360,23 +1366,53 @@ class LanesMixin:
         if self._gray_orig is None:
             self._info(tr("no_image_title"), tr("no_image_msg")); return
         W = self._gray_orig.shape[1]
-        n_target = self.sp_lane_n.value()
+        n_target = len(self.lanes) if use_marker else self.sp_lane_n.value()
         left, right = self._lane_xrange() or (0, W - 1)
         if not 0 <= left <= right < W or right - left + 1 < 2 * n_target:
             self._info(tr('detect_fail_title'), tr('lane_xrange_invalid'))
             return
         W = right - left + 1
-        sm = lane_boundary_signal(self._gray_orig[:, left:right + 1], n_target, self.gel.vrange,
-                                  sensitivity=self.sp_lane_sensitivity.value())
+        sub_gray = suppress_lane_bubbles(self._gray_orig[:, left:right + 1], n_target)
+        sensitivity = self.sp_lane_sensitivity.value()
+        sm = lane_boundary_signal(sub_gray, n_target, self.gel.vrange,
+                                  sensitivity=sensitivity)
         if sm.max() <= 0:
             self._info(tr("detect_fail_title"), tr("detect_fail_no_signal")); return
         spans = self._split_lanes_by_count(sm, n_target, W)
         if spans is None or not valid_lane_spans(spans, W, count=n_target, contiguous=True):
             self._info(tr("detect_fail_title"), tr("detect_fail_count_msg", n=n_target))
             return
-        spans = signal_lane_spans(sm, spans, independent=True)
+        spans = signal_lane_spans(sm, spans, independent=True,
+                                  gray=sub_gray, yrange=self.gel.vrange,
+                                  sensitivity=sensitivity)
         if spans is None:
             self._info(tr('detect_fail_title'), tr('detect_fail_count_msg', n=n_target))
+            return
+        if use_marker:
+            ordered = sorted(self.lanes, key=lambda lane: lane.x1)
+            fixed = {i: (lane.x1 - left, lane.x2 - left)
+                     for i, lane in enumerate(ordered) if lane.kind == 'marker'}
+            selected = self.gel.selected_lane
+            if not fixed or (len(fixed) > 1 and not any(ordered[i] is selected for i in fixed)):
+                self.status.showMessage(tr('marker_grid_choose'))
+                return
+            anchor = next(i for i in fixed if len(fixed) == 1 or ordered[i] is selected)
+            # Keep the pitch estimate independent of faint-edge sensitivity.
+            spacing = sm if sensitivity == 50 else lane_boundary_signal(
+                sub_gray, n_target, self.gel.vrange, sensitivity=50)
+            fitted = marker_grid_spans(sub_gray, spacing, spans, fixed, anchor,
+                                       self.gel.vrange, sensitivity)
+            if fitted is None:
+                self.status.showMessage(tr('marker_grid_invalid'))
+                return
+            updated = [(a + left, b + left) for a, b in fitted]
+            if updated == [(lane.x1, lane.x2) for lane in ordered]:
+                self.status.showMessage(tr('marker_grid_unchanged'))
+                return
+            for lane, (a, b) in zip(ordered, updated):
+                lane.x1, lane.x2 = a, b
+            self.gel.selected_lane = ordered[anchor]
+            self._on_lane_edge_changed()
             return
         spans = [(a + left, b + left) for a, b in spans]
 
@@ -1606,6 +1642,8 @@ class LanesMixin:
         위치를 미리 저장해뒀다가 되돌리지 않으면 레인이 많을 때 편집할
         때마다 맨 위로 튕겨서 매우 불편했다(실사용 중 보고됨)."""
         self.lane_width_slider.setEnabled(bool(self.lanes))
+        self.btn_marker_grid.setVisible(len(self.lanes) >= 2 and
+                                        any(l.kind == 'marker' for l in self.lanes))
         scroll_pos = self.lane_table.verticalScrollBar().value()
         selected_row = self.lane_table.currentRow()
         self.lane_table.blockSignals(True)
@@ -1840,7 +1878,7 @@ class LanesMixin:
         self.gel.update()  # 화면 캔버스 즉시 다시 그리기 (분석을 다시 돌릴 필요 없음)
         self._commit_document_state()
 
-    def run_analysis(self):
+    def run_analysis(self, *, edited_lane=None):
         if self._gray_orig is None:
             self._info(tr("no_image_title"), tr("no_image_msg")); return
         if not self.lanes:
@@ -1852,7 +1890,7 @@ class LanesMixin:
         # UI의 '민감도'는 값이 클수록 더 약한 밴드까지 잡히도록 직관적으로 보이게
         # 했고, 실제 find_peaks가 쓰는 prominence는 반대(값이 작을수록 더 잘 잡힘)
         # 라서 여기서 뒤집어 변환한다.
-        prom = self.sp_prom.maximum() + self.sp_prom.minimum() - self.sp_prom.value()
+        prom = band_prominence(self.sp_prom.value())
         dist = self.sp_dist.value()
         thresh = self.sl_band_thresh.value()
         smear_max_px = self.sp_smear.value()
@@ -1865,16 +1903,26 @@ class LanesMixin:
         from .quantitation import SourceQuantitation, PIXEL_OPS
         operations = self._quant_prefix + self._edit_ops[:self._edit_pos+1]
         transformed = self._quant_source is not None and any(name in PIXEL_OPS - {'invert_colors'} for name, _ in operations)
+        settings = (prom, dist, thresh, y_top, y_bot, smear_max_px, baseline, integration,
+                    self.chk_spots.isChecked(), self._quant_uv,
+                    repr([(name, args) for name, args in operations if name in PIXEL_OPS]))
+        partial = edited_lane is not None or any(l.peaks is None for l in self.lanes)
+        measured = []
         for lane in self.lanes:
+            key = ((lane.x1, lane.x2), settings, tuple(lane.manual_bands), tuple(lane.excluded_peaks))
+            if partial and lane is not edited_lane and lane.peaks is not None and lane.analysis_key == key:
+                continue
             lane.analyze(self._gray_orig, prom, dist, threshold_pct=thresh,
                          y_top=y_top, y_bot=y_bot, smear_max_px=smear_max_px, baseline=baseline,
                          suppress_spots=self.chk_spots.isChecked(), integration=None if transformed else integration)
+            lane.analysis_key = key
+            measured.append(lane)
         source = self._quant_source if self._quant_source is not None else self._gray_orig
         if transformed:
             SourceQuantitation(source, operations, not self._quant_uv).apply(
-                self.lanes, raw=True, baseline=baseline, integration=integration)
+                measured, raw=True, baseline=baseline, integration=integration)
         if not transformed:
-            for lane in self.lanes:
+            for lane in measured:
                 if lane.peak_bounds is not None:
                     lane.peak_volume = np.array([source[int(t):int(b)+1, lane.x1:lane.x2+1].sum(dtype=np.float64)
                                                  for t,b in lane.peak_bounds])
@@ -1885,7 +1933,6 @@ class LanesMixin:
         self._compute_mw()
         self._analysis_stale = False
         self._refresh_results()
-        self._compute_std()
         self._on_marker_lane_changed(self.marker_lane_combo.currentIndex(), refreshing=True)
         total = sum(len(l.peaks) for l in self.lanes if l.kind != 'hidden' and l.peaks is not None)
         n_smear = sum(getattr(l, "n_smear", 0) for l in self.lanes if l.kind != 'hidden')
@@ -2068,26 +2115,33 @@ class LanesMixin:
         self.std_label.setText(txt)
 
     def _refresh_results(self):
-        self.result_table.setRowCount(0)
+        count = sum(len(l.peaks) for l in self.lanes if l.kind != 'hidden' and l.peaks is not None)
+        self.result_table.setRowCount(count)
+        tip = tr('result_cell_tip')
+        r = -1
         for lane in self.lanes:
             if lane.kind == 'hidden' or lane.peaks is None: continue
             for j in range(len(lane.peaks)):
-                r = self.result_table.rowCount(); self.result_table.insertRow(r)
+                r += 1
                 mw = f"{lane.mw[j]:.1f}" if j < len(lane.mw) and lane.mw[j] is not None and lane.mw[j] > 0 else "—"
                 area = lane.peak_area[j] if lane.peak_area is not None else np.nan
                 inten = f"{area:.1f}" if np.isfinite(area) else "—"
                 vol = f"{lane.peak_volume[j]:.0f}" if lane.peak_volume is not None else "—"
                 for c, val in enumerate([lane.name, str(j + 1), mw, inten, vol]):
-                    it = QTableWidgetItem(val); it.setForeground(lane.color)
-                    it.setTextAlignment((Qt.AlignLeft if c == 0 else Qt.AlignRight) | Qt.AlignVCenter)
+                    it = self.result_table.item(r, c)
+                    if it is None:
+                        it = QTableWidgetItem()
+                        it.setTextAlignment((Qt.AlignLeft if c == 0 else Qt.AlignRight) | Qt.AlignVCenter)
+                        self.result_table.setItem(r, c, it)
+                    it.setText(val)
+                    it.setForeground(lane.color)
                     it.setData(Qt.UserRole, (lane, j))
                     description = self.result_table.horizontalHeaderItem(c).toolTip()
                     if c == 2 and mw == '—':
                         description = tr('result_mw_missing_tip')
                     if c == 3 and lane.peak_area is not None and not np.isfinite(area):
                         description = tr('peak_fit_failed')
-                    it.setToolTip(val + '\n' + description + '\n' + tr('result_cell_tip'))
-                    self.result_table.setItem(r, c, it)
+                    it.setToolTip(val + '\n' + description + '\n' + tip)
         tabs = self.result_lane_tabs
         previous = tabs.tabData(tabs.currentIndex())
         tabs.blockSignals(True)
@@ -2138,7 +2192,10 @@ class LanesMixin:
         self.gel._band_start = None
         self.gel.update()
         if on:
+            self.gel.setFocus(Qt.OtherFocusReason)
             self.status.showMessage(tr('drag_band'))
+        elif self.status.currentMessage() == tr('drag_band'):
+            self.status.clearMessage()
 
     def _add_manual_band(self, lane, top, bottom):
         if self._analysis_stale or lane not in self.lanes or lane.peaks is None: return
@@ -2172,7 +2229,7 @@ class LanesMixin:
         if y is not None and (y in lane.excluded_peaks or
                               any(a <= y <= b for a, b in lane.manual_bands)):
             lane.quant_peak_y = None
-        if self.run_analysis():
+        if self.run_analysis(edited_lane=lane):
             self._commit_lanes()
 
     def _on_gel_band_selected(self, lane, band_index):

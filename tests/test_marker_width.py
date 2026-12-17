@@ -1,10 +1,59 @@
 import unittest
 import numpy as np
-from bandwagon.lane_geometry import signal_lane_spans, valid_lane_spans
+from bandwagon.lane_geometry import fit_lane_widths_2d, signal_lane_spans, valid_lane_spans
 from bandwagon.imaging import lane_boundary_signal
 
 
 class MarkerWidthTest(unittest.TestCase):
+    def test_bubble_rims_do_not_gain_lane_support_at_high_sensitivity(self):
+        import cv2
+        from bandwagon.imaging import suppress_lane_bubbles
+        for scale in (1, 5):
+            image = np.full((240, 320), 220, np.uint8)
+            image[110:118, 115:145] = 50
+            cv2.circle(image, (130, 114), 22, 140, 2)
+            cv2.circle(image, (205, 70), 20, 185, 2)
+            cv2.circle(image, (55, 190), 15, 125, -1)
+            image = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST)
+            original = image.copy()
+            cleaned = suppress_lane_bubbles(image, 4)
+            np.testing.assert_array_equal(image, original)
+            self.assertEqual(cleaned[114*scale, 130*scale], 50)
+            self.assertEqual(cleaned[190*scale, 55*scale], 125)
+            self.assertGreater(cleaned[92*scale, 130*scale], 200)
+            for sensitivity in (10, 50, 100):
+                region = slice(180*scale, 230*scale)
+                before = lane_boundary_signal(image, 4, sensitivity=sensitivity)
+                after = lane_boundary_signal(cleaned, 4, sensitivity=sensitivity)
+                self.assertLess(after[region].max(), before[region].max() * .2)
+
+    def test_marker_grid_tracks_occupied_region_without_filling_empty_margin(self):
+        from bandwagon.lane_geometry import marker_grid_spans
+        gray = np.full((120, 480), 225, dtype=np.uint8)
+        centres = np.arange(8) * 47 + 22
+        for x in centres:
+            gray[40:50, x-15:x+16] = 20
+        signal = lane_boundary_signal(gray, 8)
+        initial = [(i*60, i*60+59) for i in range(8)]
+        spans = marker_grid_spans(gray, signal, initial, {0: (5, 39)}, 0)
+        self.assertTrue(valid_lane_spans(spans, 480, count=8))
+        self.assertEqual(spans[0], (5, 39))
+        np.testing.assert_allclose(np.mean(spans, axis=1), centres, atol=5)
+
+    def test_marker_grid_preserves_multiple_markers_and_rejects_invalid_ranges(self):
+        from bandwagon.lane_geometry import marker_grid_spans
+        gray = np.full((100, 240), 220, dtype=np.uint8)
+        for x in range(30, 240, 60):
+            gray[25:35, x-12:x+12] = 10
+        signal = lane_boundary_signal(gray, 4)
+        initial = [(10, 50), (70, 110), (130, 170), (190, 230)]
+        markers = {1: (68, 112), 3: (185, 229)}
+        spans = marker_grid_spans(gray, signal, initial, markers, 1)
+        self.assertTrue(valid_lane_spans(spans, 240, count=4))
+        for i, bounds in markers.items():
+            self.assertEqual(spans[i], bounds)
+        self.assertIsNone(marker_grid_spans(gray, signal, initial, {0: (-1, 30)}, 0))
+
     def test_marker_width_is_used_without_left_background_or_overlap(self):
         signal = np.zeros(400)
         for left, right in ((30, 60), (120, 175), (235, 260), (320, 380)):
@@ -82,3 +131,74 @@ class MarkerWidthTest(unittest.TestCase):
         self.assertGreater(widths[2], 43)
         self.assertLessEqual(widths[2], round(43 * 1.25))
         self.assertTrue(valid_lane_spans(spans, 300))
+
+    def test_2d_width_measures_overloaded_normal_and_empty_lanes(self):
+        gray = np.full((200, 240), 220, dtype=np.uint8)
+        for y in (40, 90, 140):
+            gray[y:y + 6, 28:52] = 40      # normal: 24px
+            gray[y:y + 6, 102:138] = 40    # overloaded: 36px
+        parts = [(0, 79), (80, 159), (160, 239)]
+        spans = fit_lane_widths_2d(gray, parts)
+        self.assertTrue(valid_lane_spans(spans, 240, count=3))
+        widths = [b - a + 1 for a, b in spans]
+        self.assertGreater(widths[1], widths[0])
+        self.assertGreaterEqual(widths[2], int(widths[0] * .75))
+        self.assertLess(widths[2], 60)
+
+    def test_2d_width_handles_single_thin_band_without_all_row_dilution(self):
+        gray = np.full((400, 160), 220, dtype=np.uint8)
+        for y in (60, 130, 210, 280, 340):
+            gray[y:y + 6, 25:55] = 40
+        gray[197:203, 105:135] = 150       # single 6px faint band (1.5% of rows)
+        parts = [(0, 79), (80, 159)]
+        spans = fit_lane_widths_2d(gray, parts)
+        self.assertTrue(valid_lane_spans(spans, 160, count=2))
+        widths = [b - a + 1 for a, b in spans]
+        self.assertGreaterEqual(widths[1], 24)
+        self.assertLessEqual(widths[1], 40)
+        self.assertLessEqual(spans[1][0], 108)
+        self.assertGreaterEqual(spans[1][1], 132)
+
+    def test_2d_width_ignores_dark_image_border_wall(self):
+        gray = np.full((300, 240), 220, dtype=np.uint8)
+        gray[:, :6] = 20
+        gray[:, 234:] = 20
+        for y in (60, 140, 220):
+            gray[y:y + 6, 28:58] = 110
+            gray[y:y + 6, 108:138] = 110
+            gray[y:y + 6, 188:218] = 110
+        parts = [(0, 79), (80, 159), (160, 239)]
+        spans = fit_lane_widths_2d(gray, parts)
+        self.assertTrue(valid_lane_spans(spans, 240, count=3))
+        self.assertGreaterEqual(spans[0][0], 15)
+        self.assertLessEqual(spans[2][1], 228)
+
+    def test_2d_width_respects_yrange_and_flat_image(self):
+        gray = np.full((220, 160), 220, dtype=np.uint8)
+        gray[10:40, 10:70] = 20
+        gray[10:40, 90:150] = 20
+        for y in (80, 130, 170):
+            gray[y:y + 6, 28:52] = 40
+            gray[y:y + 6, 108:132] = 40
+        parts = [(0, 79), (80, 159)]
+        spans = fit_lane_widths_2d(gray, parts, yrange=(60, 200))
+        self.assertTrue(valid_lane_spans(spans, 160, count=2))
+        self.assertTrue(all(w <= 34 for w in (b - a + 1 for a, b in spans)))
+
+        flat = np.full((120, 160), 200, dtype=np.uint8)
+        self.assertEqual(fit_lane_widths_2d(flat, parts), parts)
+        self.assertIsNone(fit_lane_widths_2d(np.zeros(160), parts))
+        bad = flat.astype(float); bad[0, 0] = np.nan
+        self.assertIsNone(fit_lane_widths_2d(bad, parts))
+
+    def test_2d_width_prevents_faint_narrow_sliver_collapse(self):
+        gray = np.full((200, 300), 220, dtype=np.uint8)
+        for y in (40, 90, 140):
+            gray[y:y + 6, 30:70] = 30
+            gray[y:y + 6, 230:270] = 30
+        gray[90:96, 144:156] = 195        # faint narrow 12px core
+        parts = [(0, 99), (100, 199), (200, 299)]
+        spans = fit_lane_widths_2d(gray, parts)
+        self.assertTrue(valid_lane_spans(spans, 300, count=3))
+        widths = [b - a + 1 for a, b in spans]
+        self.assertGreaterEqual(widths[1], int(widths[0] * .70))

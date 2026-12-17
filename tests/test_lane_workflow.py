@@ -13,6 +13,127 @@ from bandwagon.models import Lane
 
 
 class LaneWorkflowTest(unittest.TestCase):
+    def test_rebased_band_sensitivity_preserves_every_legacy_threshold(self):
+        from bandwagon.models import project_band_sensitivity, band_prominence
+        self.assertEqual(self.win.sp_prom.value(), 50)
+        self.assertEqual(band_prominence(50), 11)
+        for old in range(1, 101):
+            value = project_band_sensitivity({'prominence': old})
+            self.assertEqual(band_prominence(value), 101 - old)
+        self.win.sp_prom.setValue(73)
+        saved = self.win._capture_project_metadata()['analysis_params']
+        self.assertEqual(project_band_sensitivity(saved), 73)
+        self.assertEqual(saved['prominence'], 95)
+
+    def test_marker_grid_preserves_metadata_selection_and_undo(self):
+        w = self.win
+        w._select_ribbon_tool('manual_lanes')
+        w._auto_lanes()
+        self.assertTrue(w.btn_marker_grid.isHidden())
+        marker, sample = w.lanes
+        marker.x1, marker.x2 = 8, 61
+        marker.kind = 'marker'
+        marker.marker_mw = [100, 50, 25]
+        sample.x1, sample.x2 = 100, 120
+        sample.name = 'Control'
+        sample.manual_bands = [(4, 10)]
+        w._commit_lanes()
+        before = [l.to_dict() for l in w.lanes]
+        self.assertFalse(w.btn_marker_grid.isHidden())
+        w.sp_lane_n.setValue(15)
+        with patch.object(w, 'run_analysis') as detect:
+            w.btn_marker_grid.click()
+            detect.assert_not_called()
+        marker, sample = w.lanes
+        self.assertEqual(marker.to_dict(), before[0])
+        self.assertIs(w.gel.selected_lane, marker)
+        self.assertGreaterEqual(sample.x2 - sample.x1 + 1, 54)
+        self.assertEqual(sample.name, 'Control')
+        self.assertEqual(sample.manual_bands, [(4, 10)])
+        w._undo()
+        self.assertEqual([l.to_dict() for l in w.lanes], before)
+
+    def test_canvas_band_shortcuts_are_local_to_detection(self):
+        from PyQt5.QtCore import QPoint, Qt
+        from PyQt5.QtTest import QTest
+        w = self.win
+        w._auto_lanes()
+        w._select_ribbon_tool('marker')
+        w.run_analysis()
+        w.show()
+        self.app.processEvents()
+        gel = w.gel
+        gel.show_overlay = True
+
+        def at(y):
+            lane = w.lanes[0]
+            return QPoint(round(gel._ix_to_wx((lane.x1 + lane.x2) / 2)), round(gel._iy_to_wy(y)))
+
+        w.btn_add_band.click()
+        QTest.keyClick(gel, Qt.Key_Escape)
+        self.assertFalse(w.btn_add_band.isChecked())
+        QTest.mousePress(gel, Qt.LeftButton, Qt.ShiftModifier, at(6))
+        QTest.mouseRelease(gel, Qt.LeftButton, Qt.ShiftModifier, at(15))
+        self.assertEqual(len(w.lanes[0].peaks), 4)
+        QTest.mouseClick(gel, Qt.RightButton, pos=at(w.lanes[0].peaks[0]))
+        self.assertEqual(len(w.lanes[0].peaks), 3)
+        QTest.mouseClick(gel, Qt.LeftButton, pos=at(w.lanes[0].peaks[1]))
+        self.assertTrue(gel.hasFocus())
+        QTest.keyClick(gel, Qt.Key_Delete)
+        self.assertEqual(len(w.lanes[0].peaks), 2)
+        self.assertEqual(len(w.lanes[1].peaks), 3)
+        w._select_ribbon_tool('results')
+        QTest.mouseClick(gel, Qt.RightButton, pos=at(w.lanes[0].peaks[0]))
+        self.assertEqual(len(w.lanes[0].peaks), 2)
+
+    def test_marker_resize_preserves_sample_and_only_remeasures_marker(self):
+        w = self.win
+        w._auto_lanes()
+        marker, sample = w.lanes
+        marker.kind = 'marker'
+        marker.marker_mw = [100, 50, 25]
+        sample.manual_bands = [(5, 11)]
+        sample.quant_peak_y = 8
+        w._commit_lanes()
+        w.run_analysis()
+        marker, sample = w.lanes
+        self.assertTrue(sample.mw)
+        cell = w.result_table.item(0, 0)
+        w.gel.selected_lane = marker
+        marker.x2 -= 1
+        with patch.object(Lane, 'analyze', autospec=True) as detect:
+            w._on_lane_edge_changed()
+            detect.assert_not_called()
+        changed, kept = w.lanes
+        self.assertIsNone(changed.peaks)
+        self.assertEqual(changed.marker_mw, [100, 50, 25])
+        self.assertIs(w.gel.selected_lane, changed)
+        self.assertIs(kept.peaks, sample.peaks)
+        self.assertIs(kept.peak_area, sample.peak_area)
+        self.assertIs(kept.peak_volume, sample.peak_volume)
+        self.assertEqual(kept.manual_bands, [(5, 11)])
+        self.assertEqual(kept.quant_peak_y, 8)
+        self.assertFalse(kept.mw)
+        self.assertIs(w.result_table.item(0, 0), cell)
+        self.assertEqual(w.result_table.rowCount(), len(kept.peaks))
+        with patch.object(kept, 'analyze', wraps=kept.analyze) as detect:
+            self.assertTrue(w.run_analysis())
+            detect.assert_not_called()
+        self.assertTrue(kept.mw)
+        self.assertFalse(w._analysis_stale)
+
+    def test_global_setting_change_overrides_partial_reanalysis(self):
+        w = self.win
+        w._auto_lanes()
+        w.run_analysis()
+        w.lanes[0].x2 -= 1
+        w._on_lane_edge_changed()
+        w.sp_prom.setValue(w.sp_prom.value() - 1)
+        kept = w.lanes[1]
+        with patch.object(kept, 'analyze', wraps=kept.analyze) as detect:
+            self.assertTrue(w.run_analysis())
+            detect.assert_called_once()
+
     def test_width_slider_previews_then_commits_without_moving_centres(self):
         self.win._auto_lanes()
         before = [(l.x1, l.x2) for l in self.win.lanes]
@@ -79,16 +200,23 @@ class LaneWorkflowTest(unittest.TestCase):
         self.assertEqual(self.win.sp_lane_sensitivity.value(), 50)
 
     def test_marker_selection_does_not_override_independent_auto_widths(self):
-        signal = np.zeros(160); signal[20:50] = 1; signal[95:145] = 1
-        with patch('bandwagon.lanes.lane_boundary_signal', return_value=signal):
-            self.win._auto_lanes()
+        image = np.full((160, 160), 230, dtype=np.uint8)
+        for y in (30, 70, 110):
+            image[y:y + 5, 20:50] = 25
+            image[y:y + 5, 95:145] = 25
+        self.win._orig = Image.fromarray(image).convert("RGB")
+        self.win._after_load("bands.png")
+        self.win._auto_lanes()
         before = [(lane.x1, lane.x2) for lane in self.win.lanes]
         self.win.lane_table.item(1, 0).setText('Sample')
         with patch('bandwagon.lanes.MarkerDialog') as dialog:
             dialog.return_value.values.return_value = [100, 50, 25]
             self.win.lane_table.cellWidget(0, 1).activated[int].emit(1)
         after = [(lane.x1, lane.x2) for lane in self.win.lanes]
-        self.assertEqual([b-a+1 for a, b in after], [32, 54])
+        widths = [b - a + 1 for a, b in after]
+        self.assertLess(widths[0], widths[1])
+        self.assertGreaterEqual(widths[0], 30)
+        self.assertGreaterEqual(widths[1], 50)
         self.assertEqual(after, before)
         self.assertEqual(self.win.lanes[1].name, 'Sample')
         self.assertTrue(all(lane.peaks is None for lane in self.win.lanes))

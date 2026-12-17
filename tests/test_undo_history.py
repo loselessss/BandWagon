@@ -52,7 +52,7 @@ class UndoHistoryTest(unittest.TestCase):
         self.assertEqual(self.window.sp_prom.value(), 80)
 
         self.window._undo()
-        self.assertEqual(self.window.sp_prom.value(), 90)
+        self.assertEqual(self.window.sp_prom.value(), 50)
 
         self.window._redo()
         self.window._redo()

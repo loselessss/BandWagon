@@ -19,13 +19,69 @@ from PyQt5.QtCore import QByteArray, QMimeData
 from PyQt5.QtGui import QImage, QPixmap
 
 
-def lane_boundary_signal(gray, count, yrange=None, sensitivity=50):
-    """Bounded, background-corrected column evidence for dark-band lanes.
+def suppress_lane_bubbles(gray, count):
+    """Repair thin dark rings in a detection-only copy. Never fill the disk."""
+    import cv2
+    h, w = gray.shape
+    scale = min(1., 1280 / max(h, w))
+    pitch = w * scale / count
+    if pitch < 8 or min(h, w) * scale < 12 or gray.dtype != np.uint8:
+        return gray
+    small = (gray if scale == 1 else
+             cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA))
+    # Find thin dark strokes independently of lane sensitivity, so increasing
+    # sensitivity cannot promote the same bubble back into a lane.
+    radius = int(np.clip(round(.09 * pitch), 2, 20))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2*radius+1, 2*radius+1))
+    dark = cv2.morphologyEx(small, cv2.MORPH_BLACKHAT, kernel)
+    mask = np.zeros_like(small)
+    for threshold in (6, 18):
+        strokes = (dark >= threshold).astype(np.uint8)
+        contours, _ = cv2.findContours(strokes, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        for contour in contours:
+            x, y, dx, dy = cv2.boundingRect(contour)
+            if not (max(10, .15*pitch) <= dx <= 1.6*pitch and .8 <= dy/dx <= 1.25):
+                continue
+            if cv2.contourArea(contour) < .62*dx*dy:
+                continue
+            # Require a hollow centre and dark support around the circumference,
+            # not just the rounded end of a wide band.
+            cx, cy = x+(dx-1)/2, y+(dy-1)/2
+            rx, ry = dx/2, dy/2
+            pad = max(3, round(.25*rx))
+            roi = np.s_[max(0,y-pad):y+dy+pad, max(0,x-pad):x+dx+pad]
+            yy, xx = np.ogrid[roi[0].start:min(small.shape[0],y+dy+pad),
+                              roi[1].start:min(small.shape[1],x+dx+pad)]
+            u, v = (xx-cx)/rx, (yy-cy)/ry
+            distance = np.hypot(u, v)
+            ink = strokes[roi].astype(bool)
+            if ink[distance < .65].mean() > .50:
+                continue
+            rim = ink & (distance >= .72) & (distance <= 1.28)
+            angles = np.arctan2(v, u)[rim]
+            coverage = np.histogram(angles, bins=24, range=(-np.pi, np.pi))[0]
+            if np.count_nonzero(coverage) >= 21:
+                mask[roi][rim] = 255
+    if not mask.any():
+        return gray
+    mask = cv2.dilate(mask, np.ones((3, 3), np.uint8))
+    cleaned = cv2.inpaint(small, mask, 3, cv2.INPAINT_NS)
+    if scale == 1:
+        return cleaned
+    # Only transfer repaired pixels; do not blur the rest of the full image.
+    result = gray.copy()
+    for x, y, dx, dy in map(cv2.boundingRect, cv2.findContours(
+            mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]):
+        src = np.s_[y:y+dy, x:x+dx]
+        dst = result[round(y/scale):round((y+dy)/scale), round(x/scale):round((x+dx)/scale)]
+        size = dst.shape[::-1]
+        np.copyto(dst, cv2.resize(cleaned[src], size),
+                  where=cv2.resize(mask[src], size, interpolation=cv2.INTER_NEAREST) != 0)
+    return result
 
-    Rows are normalized independently so a saturated band or illumination
-    gradient cannot dominate the entire gel. Return evidence at sampled x's.
-    """
-    from scipy.ndimage import gaussian_filter1d
+
+def _sample_lane_grid(gray, count, yrange=None, sensitivity=50):
+    """Validate sensitivity and subsample gray within yrange for lane analysis."""
     sensitivity = float(sensitivity)
     if not np.isfinite(sensitivity) or not 1 <= sensitivity <= 100:
         raise ValueError('Lane sensitivity must be between 1 and 100')
@@ -37,17 +93,43 @@ def lane_boundary_signal(gray, count, yrange=None, sensitivity=50):
     ys = np.linspace(top, bottom - 1, min(bottom - top, 512)).astype(int)
     sampled = np.asarray(gray[np.ix_(ys, xs)], dtype=np.float32)
     pitch = len(xs) / max(1, count)
-    background_scale = .65 * 2 ** ((50 - sensitivity) / 100)
-    background = gaussian_filter1d(sampled, max(2, pitch * background_scale), axis=1, mode="reflect")
-    residual = np.maximum(background - sampled, 0)
     # Reject sub-gray-level noise; retain faint bands alongside strong lanes.
     noise_floor = .5 * 2 ** ((50 - sensitivity) / 25)
-    residual = np.maximum(residual - noise_floor, 0)
+    return sampled, xs, pitch, noise_floor
+
+
+def lane_boundary_signal(gray, count, yrange=None, sensitivity=50):
+    """Bounded, background-corrected column evidence for dark-band lanes.
+
+    Rows are normalized independently so a saturated band or illumination
+    gradient cannot dominate the entire gel. Return evidence at sampled x's.
+    """
+    from scipy.ndimage import gaussian_filter1d
+    sampled, xs, pitch, noise_floor = _sample_lane_grid(gray, count, yrange, sensitivity)
+    width = gray.shape[1]
+    background_scale = .65 * 2 ** ((50 - sensitivity) / 100)
+    background = gaussian_filter1d(sampled, max(2, pitch * background_scale), axis=1, mode="reflect")
+    residual = np.maximum(background - sampled - noise_floor, 0)
     scale = np.maximum(np.percentile(residual, 90, axis=1), 2)
     evidence = np.sqrt(np.minimum(residual / scale[:, None], 1))
     smooth_scale = .025 * 2 ** ((50 - sensitivity) / 50)
     signal = gaussian_filter1d(evidence.mean(axis=0), max(.6, pitch * smooth_scale), mode="nearest")
     return np.interp(np.arange(width), xs, signal)
+
+
+def lane_band_residual(gray, count, yrange=None, sensitivity=50):
+    """2D horizontal-background-corrected dark-band residual for lane width fitting."""
+    from scipy.ndimage import gaussian_filter1d, grey_closing
+    sampled, xs, pitch, noise_floor = _sample_lane_grid(gray, count, yrange, sensitivity)
+    win = max(5, int(round(pitch * 1.4)) | 1)
+    background = gaussian_filter1d(
+        grey_closing(sampled, size=(1, win), mode="reflect"),
+        max(1.0, pitch * 0.15),
+        axis=1,
+        mode="reflect",
+    )
+    residual = np.maximum(background - sampled - noise_floor, 0)
+    return residual, xs
 
 
 def pil_to_qimage(img):
@@ -520,136 +602,8 @@ def render_analysis_overlay(base_img, lanes, band_style="area", transparent_bg=F
 # ═══════════════════════════════════════════════════════════════════
 #  젤 영역 자동 인식 (펴기 탭의 '자동 인식' 버튼)
 # ═══════════════════════════════════════════════════════════════════
-def _flatten_illumination(channel):
-    """채널(2D uint8 배열)의 전역 조명 불균일을 평탄화한다. 채널 자신을
-    크게 블러한 '배경 추정치'로 나눠서, 조명처럼 천천히 변하는 큰 기울기는
-    지우고 국소적 명암 차이(=젤 vs 배경 경계)는 살린다. 커널을 이미지
-    크기의 1/8 정도로 크게 잡는 게 핵심 — 작으면 젤 내부의 밴드 같은
-    국소 디테일까지 같이 지워버려 경계가 무뎌진다."""
-    import cv2
-    h, w = channel.shape
-    k = max(31, (min(h, w) // 8) | 1)   # 홀수 보장
-    bg = cv2.GaussianBlur(channel, (k, k), 0).astype(np.float32)
-    flat = channel.astype(np.float32) / (bg + 1e-3) * 128.0
-    return np.clip(flat, 0, 255).astype(np.uint8)
-
-
-def _best_quad_from_channel(channel, w, h):
-    """단일 채널에서 가장 그럴듯한 젤 사각형을 찾는다.
-    반환: (quad(4,2) 또는 None, 그 컨투어의 면적(px², 실패 시 0)).
-
-    기존 방식보다 두 가지를 더 신경 쓴다:
-      1) 닫기(closing) 커널을 이미지 크기에 비례해 훨씬 크게 잡는다 —
-         젤 안의 밴드들이 어두운/밝은 얼룩으로 마스크에 구멍을 내면서
-         컨투어가 여러 조각으로 쪼개지는 게 실패의 흔한 원인이었다.
-      2) 가장 큰 컨투어 '하나만' 보지 않는다. 마커 레인이 본체와 눈에
-         띄게 떨어져 찍힌 사진(흔한 배치)에서는 닫기로도 안 이어질 만큼
-         틈이 넓어, 마커가 별도의(더 작은) 컨투어가 돼 버린다. 그래서
-         가장 큰 컨투어를 기준으로 두고, 그것과 세로로 많이 겹치면서
-         (같은 '레인들의 줄'에 있다는 뜻) 충분히 큰 다른 컨투어가 있으면
-         그 점들까지 합쳐서 전체를 감싸는 사각형을 구한다 — 세로로
-         겹치지 않는 컨투어(예: 사진 모서리의 작은 얼룩, 별개의 라벨지)는
-         같은 젤의 일부가 아닐 가능성이 높으므로 포함하지 않는다.
-      3) 4점 다각형 근사(approxPolyDP)가 실제 컨투어 면적과 많이
-         다르면(찌그러진 근사) 그 결과를 버리고 회전된 바운딩 사각형
-         (minAreaRect)으로 대체한다 — 라벨지·기포 등으로 한쪽 모서리가
-         깎여 나가 다각형 근사가 비뚤어지는 경우의 안전망."""
-    import cv2
-    blur = cv2.GaussianBlur(channel, (5, 5), 0)
-    _, th = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    border = np.concatenate([th[0, :], th[-1, :], th[:, 0], th[:, -1]])
-    if (border == 255).mean() > 0.5:
-        th = cv2.bitwise_not(th)
-    k = max(15, (min(w, h) // 40) | 1)   # 기존 5x5보다 훨씬 크게, 해상도에 비례
-    th = cv2.morphologyEx(th, cv2.MORPH_CLOSE, np.ones((k, k), np.uint8), iterations=2)
-    th = cv2.morphologyEx(th, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8), iterations=1)
-    cnts, _ = cv2.findContours(th, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if not cnts:
-        return None, 0.0
-    main = max(cnts, key=cv2.contourArea)
-    main_area = cv2.contourArea(main)
-    if main_area < 0.1 * w * h:
-        return None, 0.0
-    mx, my, mw_, mh_ = cv2.boundingRect(main)
-
-    # 마커처럼 별도 컨투어가 된 영역을 같이 모은다. 기준: 면적이 충분히
-    # 크고(주 컨투어 면적의 5% 이상 — 너무 작은 잡음은 거름), 주 컨투어와
-    # 세로로 절반 이상 겹친다(=비슷한 높이 범위에 있다 = 같은 레인 줄).
-    points = [main.reshape(-1, 2)]
-    for c in cnts:
-        if c is main:
-            continue
-        a = cv2.contourArea(c)
-        if a < 0.05 * main_area:
-            continue
-        x, y, cw, ch = cv2.boundingRect(c)
-        overlap = max(0, min(my + mh_, y + ch) - max(my, y))
-        if overlap >= 0.5 * min(mh_, ch):
-            points.append(c.reshape(-1, 2))
-    all_pts = np.concatenate(points, axis=0)
-    area = float(cv2.contourArea(cv2.convexHull(all_pts))) if len(points) > 1 else main_area
-
-    rect_quad = cv2.boxPoints(cv2.minAreaRect(all_pts)).astype(np.float32)
-    if len(points) > 1:
-        # 컨투어 여러 개를 합친 경우, 그 합집합은 임의의 모양일 수 있어
-        # approxPolyDP로 4점을 안정적으로 뽑기 어렵다 — 바운딩 사각형으로
-        # 충분하고 더 안전하다.
-        return rect_quad, area
-    peri = cv2.arcLength(main, True)
-    approx = cv2.approxPolyDP(main, 0.02 * peri, True)
-    if len(approx) == 4:
-        poly_quad = approx.reshape(4, 2).astype(np.float32)
-        if cv2.contourArea(poly_quad) > 0.7 * main_area:   # 근사가 컨투어를 잘 따라갔을 때만 채택
-            return poly_quad, float(main_area)
-    return rect_quad, float(main_area)
-
-
-def find_gel_quad(img_rgb):
-    """사진(np.ndarray, RGB)에서 젤 영역의 네 모서리를 자동으로 찾는다.
-    반환: 4점(np.ndarray, (4,2), 순서 무관 — 호출부가 정렬) 또는 실패 시 None.
-
-    파란 젤에서는 B-R 색 차이가 회색 조명/비네팅을 상쇄하므로 먼저
-    사용한다. 흑백 젤은 평탄화한 명도 채널로 이어서 찾는다. 사진 테두리를
-    사각형으로 잘못 인식한 결과는 거르고, 확실한 후보가 없으면 None을
-    반환해 사용자가 코너를 지정하게 한다."""
-    import cv2
-    h, w = img_rgb.shape[:2]
-    gray = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2GRAY)
-    blue_minus_red = img_rgb[:, :, 2].astype(np.int16) - img_rgb[:, :, 0]
-    # Difference is signed; center at 128 to retain both weak and strong stains.
-    if int(blue_minus_red.max()) - int(blue_minus_red.min()) >= 16:
-        for difference in (blue_minus_red, -blue_minus_red):
-            ch = np.clip(difference + 128, 0, 255).astype(np.uint8)
-            quad, _area = _best_quad_from_channel(ch, w, h)
-            if quad is not None and _usable_gel_quad(quad, w, h):
-                return quad
-    hsv = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2HSV)
-    for ch in (_flatten_illumination(gray), _flatten_illumination(hsv[:, :, 2]),
-               gray, hsv[:, :, 1]):
-        quad, _area = _best_quad_from_channel(ch, w, h)
-        if quad is not None and _usable_gel_quad(quad, w, h):
-            return quad
-    return None
-
-
-def _usable_gel_quad(quad, w, h):
-    """Reject a contour that is effectively the camera frame or a thin strip."""
-    import cv2
-    points = np.asarray(quad, dtype=np.float32)
-    if points.shape != (4, 2) or not np.isfinite(points).all():
-        return False
-    x0, y0 = points.min(axis=0)
-    x1, y1 = points.max(axis=0)
-    if x1 - x0 < 0.2 * w or y1 - y0 < 0.2 * h:
-        return False
-    if cv2.contourArea(cv2.convexHull(points)) < 0.1 * w * h:
-        return False
-    edges = sum((x0 <= 0.015 * w, y0 <= 0.015 * h,
-                 x1 >= 0.985 * w, y1 >= 0.985 * h))
-    area_fraction = cv2.contourArea(cv2.convexHull(points)) / (w * h)
-    # A partial threshold mask in an already cropped gel often hugs two image
-    # edges while missing the faint lanes on the other side. Do not crop those.
-    return edges < 3 and area_fraction < 0.85 and not (edges >= 2 and area_fraction > 0.4)
+# 구현은 gel_detect.py에 있다. 호출부(geometry.py)와 테스트가 쓰는 이름을 유지한다.
+from .gel_detect import find_gel_quad  # noqa: E402,F401
 
 
 # ═══════════════════════════════════════════════════════════════════

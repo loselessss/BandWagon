@@ -90,6 +90,20 @@ class CurveModel:
 
 
 
+def band_prominence(sensitivity):
+    """Map UI 1/50/100 to peak thresholds 100/11/1 (old UI 1/90/100)."""
+    if sensitivity <= 50:
+        return round(11 + (50 - sensitivity) * 89 / 49, 1)
+    return round(11 - (sensitivity - 50) / 5, 3)
+
+
+def project_band_sensitivity(params):
+    if 'band_sensitivity' in params:
+        return float(params['band_sensitivity'])
+    old = int(params.get('prominence', 90))
+    return round(1 + (old - 1) * 49 / 89, 2) if old <= 90 else 50 + (old - 90) * 5
+
+
 class Lane:
     def __init__(self, idx, x1, x2):
         self.idx = idx
@@ -106,6 +120,7 @@ class Lane:
         self.quant_load = None
         self.quant_dilution = None
         self.quant_group = ""
+        self.analysis_key = None  # Runtime only; never serialize measured data.
         self.quant_traces = None
         self.peak_baseline = 'linear'
         self.profile = None
