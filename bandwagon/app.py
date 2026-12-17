@@ -127,10 +127,6 @@ class Analyzer(RibbonMixin, StyleMixin, GeometryMixin, LanesMixin, FileIOMixin, 
         # edit_ops 안에 'lanes'(레인 구성) 기록이 전혀 없는 지점까지
         # 되돌렸을 때 복원할 기준값 — _adjust_pristine과 같은 역할.
         self._lanes_pristine = []
-        # _auto_lanes()가 레인을 N개 한꺼번에 만들 때, 그 안에서 호출하는
-        # _on_lane_added()가 매번 따로 커밋하면 한 번의 '자동 검출'이
-        # 되돌리기 N단계로 쌓인다 — 이걸 막는 동안만 True로 둔다.
-        self._suppress_lane_commit = False
         # edit_ops 안에 'adjust'(밝기/대비/커브) 기록이 전혀 없는 지점까지
         # 되돌렸을 때 복원할 기준값. 항상 0/0/항등 커브는 아니다 — 프로젝트를
         # 불러오면 그 안에 저장된 값이 이 세션의 출발점이 된다(_snapshot_

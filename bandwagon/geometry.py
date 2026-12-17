@@ -889,7 +889,7 @@ class GeometryMixin:
         self.curve.set_histogram(self._hist_for(self._ch))
         self._refresh_display()
 
-    def _record_op(self, op_name, params):
+    def _record_op(self, op_name, params, *, lanes_synced=False):
         """편집 연산 하나를 기록하고 처음부터 재생해 _orig을 갱신한다 —
         그래야 _orig이 항상 '재생 결과'라는 불변식이 깨지지 않는다.
         현재 위치보다 미래의 연산(되돌리기 후 새로 편집한 경우의 옛
@@ -954,7 +954,12 @@ class GeometryMixin:
         # 곧바로 재생해 memo_edit.setPlainText()까지 다시 하면 타이핑할 때
         # 커서/선택이 매 글자마다 초기화된다. 픽셀·레인·색보정 연산만 즉시
         # 재생하고 document는 undo/redo 때 복원한다.
-        if op_name != "document":
+        # Lane-only edits cannot change the image or adjustment controls.
+        # Undo/redo still replay the full history, including pixel operations.
+        if op_name == "lanes":
+            if not lanes_synced:
+                self._apply_lanes_snapshot(params)
+        elif op_name != "document":
             self._replay_history()
         if hasattr(self, "btn_undo"):
             self.btn_undo.setEnabled(self._edit_pos >= 0)
@@ -1294,7 +1299,7 @@ class GeometryMixin:
             return
         undone_op, undone_params = self._edit_ops[self._edit_pos]
         self._edit_pos -= 1
-        self._replay_history()
+        self._restore_history_step(undone_op)
         if undone_op == "warp":
             # '펴기 실행'을 되돌린 거라면 백지로 보내지 않고 그때 쓴 코너
             # 지정 상태로 복귀시킨다 — 코너만 살짝 다듬어 바로 다시 펴기를
@@ -1308,7 +1313,8 @@ class GeometryMixin:
             self.gel.corners = []
             if hasattr(self, "corner_label"):
                 self.corner_label.setText(tr("corner_count", n=0))
-        self._after_geometry_change()
+        if undone_op != 'lanes':
+            self._after_geometry_change()
         if undone_op == 'crop':
             self._select_ribbon_tool('crop')
             self.gel.crop_rect = tuple(undone_params['box'])
@@ -1340,16 +1346,33 @@ class GeometryMixin:
         self._finalize_pending_bow()
         self._finalize_pending_shear()
         self._edit_pos += 1
-        self._replay_history()
+        redone_op = self._edit_ops[self._edit_pos][0]
+        self._restore_history_step(redone_op)
         self.gel.corners = []
         if hasattr(self, "corner_label"):
             self.corner_label.setText(tr("corner_count", n=0))
-        self._after_geometry_change()
+        if redone_op != 'lanes':
+            self._after_geometry_change()
         if hasattr(self, "btn_undo"):
             self.btn_undo.setEnabled(self._edit_pos >= 0)
         if hasattr(self, "btn_redo"):
             self.btn_redo.setEnabled(self._edit_pos < len(self._edit_ops) - 1)
         self.status.showMessage(tr("status_redo_done"))
+
+    def _restore_history_step(self, changed):
+        if changed != 'lanes':
+            self._replay_history()
+            return
+        # Only lane state changed. Never restore coordinates across a crop/warp.
+        for i in range(self._edit_pos, -1, -1):
+            name, params = self._edit_ops[i]
+            if name == 'lanes':
+                self._apply_lanes_snapshot(params)
+                return
+            if name in self._GEOMETRY_OPS:
+                self._apply_lanes_snapshot({'lanes': []})
+                return
+        self._apply_lanes_snapshot(None)
 
     def _after_geometry_change(self):
         """빠른 회전(90/180)·반전·자르기·펴기처럼 한 번에 확정되는 변환 뒤,

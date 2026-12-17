@@ -1171,14 +1171,14 @@ class LanesMixin:
         v.addWidget(self.memo_edit, 1)
         self._add_tab(page, tr("project_memo_label"))
 
-    def _commit_lanes(self):
+    def _commit_lanes(self, *, synced=False):
         """레인 구성(개수/경계/이름/종류/마커값)을 되돌리기 스택에 한
         단계로 기록한다. 분석 결과(peaks 등)는 포함하지 않는다 — 어차피
         레인이 바뀌면 결과는 무효화되고, 복원 후 다시 '밴드 분석 실행'을
         누르면 똑같이 재계산되기 때문(Lane.to_dict와 같은 설계)."""
         if self._orig is None:
             return
-        self._record_op("lanes", {"lanes": [l.to_dict() for l in self.lanes]})
+        self._record_op("lanes", {"lanes": [l.to_dict() for l in self.lanes]}, lanes_synced=synced)
 
     def _snapshot_lanes_baseline(self):
         """현재 레인 구성을 '이 세션의 lanes 기록 없음' 기준값으로 저장한다.
@@ -1196,8 +1196,8 @@ class LanesMixin:
 
         이 구분이 필요한 이유: _commit_lanes()는 레인 '경계'가 안 바뀐
         커밋(예: 마커 종류/MW만 바꾸는 _edit_marker)에서도 호출되는데,
-        그때마다 _record_op가 곧바로 _replay_history를 돌려 여기로
-        들어온다. 예전엔 무조건 분석 결과를 비워서, 마커 MW를 지정해
+        화면 동기화가 필요하면 _record_op가 이 함수를 직접 호출한다.
+        예전엔 무조건 분석 결과를 비워서, 마커 MW를 지정해
         방금 계산한 결과가 커밋 직후 바로 사라지는 문제가 있었다(실사용
         중 확인: peaks가 None이 되고 레인 객체 자체가 새로 바뀜)."""
         if not hasattr(self, "lane_table"):
@@ -1231,6 +1231,7 @@ class LanesMixin:
                 lane.peak_baseline = old.peak_baseline
                 lane.n_smear = old.n_smear
                 lane.mw = old.mw
+                lane._mw_key = getattr(old, '_mw_key', None)
             new_lanes.append(lane)
         self.lanes = new_lanes
         self.gel.set_lanes(self.lanes)
@@ -1258,11 +1259,8 @@ class LanesMixin:
         lane = Lane(len(self.lanes), x1, x2)
         self.lanes.append(lane)
         self._renumber_lanes()
-        self.gel.set_lanes(self.lanes)
-        self._rebuild_lane_table()
+        self._commit_lanes()
         self.status.showMessage(tr("status_lane_added", name=lane.name, x1=x1, x2=x2))
-        if not self._suppress_lane_commit:
-            self._commit_lanes()
         return True
 
     def _on_lane_edge_changed(self):
@@ -1421,13 +1419,14 @@ class LanesMixin:
 
         previous_lanes = sorted(self.lanes, key=lambda lane: lane.x1)
         metadata = [lane.to_dict() for lane in previous_lanes] if len(previous_lanes) == len(spans) else []
-        self._clear_lanes()
-        self._suppress_lane_commit = True
-        try:
-            for a, b in spans:
-                self._on_lane_added(int(a), int(b))
-        finally:
-            self._suppress_lane_commit = False
+        # Build the full list before replacing the table. Intermediate states
+        # used to create 1 + 2 + ... + N rows of Qt widgets.
+        if not valid_lane_spans(spans, self._gray_orig.shape[1], count=n_target):
+            self._info(tr('detect_fail_title'), tr('detect_fail_count_msg', n=n_target))
+            return
+        self._clear_lanes(rebuild=False)
+        self.lanes = [Lane(i, int(a), int(b)) for i, (a, b) in enumerate(spans)]
+        self._renumber_lanes()
         for lane, saved in zip(self.lanes, metadata):
             lane.name = saved['name']
             lane.kind = saved['kind']
@@ -1440,7 +1439,11 @@ class LanesMixin:
             lane.quant_load = saved.get('quant_load')
             lane.quant_dilution = saved.get('quant_dilution')
             lane.quant_group = saved.get('quant_group', '')
-        self._commit_lanes()   # 자동 검출 전체를 되돌리기 한 단계로 기록
+        self.gel.set_lanes(self.lanes)
+        self._compute_mw()
+        self._refresh_results()
+        self._rebuild_lane_table()
+        self._commit_lanes(synced=True)
         self.status.showMessage(tr("status_auto_lane_done", n=len(spans)))
         # Band extraction follows naming/type assignment in stage three.
         self._mark_analysis_stale()
@@ -1615,7 +1618,7 @@ class LanesMixin:
         bounds = [round(x * width / size) for x in reversed(bounds)]
         return [(a, b - 1) for a, b in zip(bounds, bounds[1:])]
 
-    def _clear_lanes(self):
+    def _clear_lanes(self, *, rebuild=True):
         """레인 목록을 비우는 저수준 동작 — 기하변환으로 좌표가 무효화될
         때나 새 이미지를 시작할 때도 내부적으로 쓰이므로, 여기서는 되돌리기
         기록을 남기지 않는다(그런 자동 초기화까지 별도 단계로 쌓이면 안
@@ -1631,8 +1634,9 @@ class LanesMixin:
         self.profile.set_lanes([])
         self.result_table.setRowCount(0)
         self._analysis_stale = False
-        self._update_analysis_notice()
-        self._rebuild_lane_table()
+        if rebuild:
+            self._update_analysis_notice()
+            self._rebuild_lane_table()
 
     def _on_clear_lanes_clicked(self):
         self._clear_lanes()
@@ -1650,9 +1654,19 @@ class LanesMixin:
         scroll_pos = self.lane_table.verticalScrollBar().value()
         selected_row = self.lane_table.currentRow()
         self.lane_table.blockSignals(True)
-        self.lane_table.setRowCount(0)
+        self.lane_table.setRowCount(len(self.lanes))
         for row, lane in enumerate(self.lanes):
-            r = self.lane_table.rowCount(); self.lane_table.insertRow(r)
+            r = row
+            combo = self.lane_table.cellWidget(r, 1)
+            if combo is not None:
+                item = self.lane_table.item(r, 0)
+                item.setText(lane.name)
+                item.setToolTip(lane.name)
+                item.setForeground(lane.color)
+                combo.setCurrentIndex(LANE_KINDS.index(lane.kind))
+                order = self.lane_table.cellWidget(r, 2)
+                order.layout().itemAt(1).widget().setEnabled(row < len(self.lanes) - 1)
+                continue
             item = QTableWidgetItem(lane.name); item.setForeground(lane.color)
             item.setToolTip(lane.name)
             self.lane_table.setItem(r, 0, item)
@@ -1664,7 +1678,7 @@ class LanesMixin:
             # activated는 currentIndexChanged와 달리 '같은 항목을 다시 선택'해도
             # 신호가 발생한다 — 그래야 이미 '마커'인 상태에서 마커를 다시 눌렀을 때
             # MW 입력창을 재오픈할 수 있다(별도 MW 버튼을 없앤 대신 이 방식을 씀).
-            combo.activated.connect(lambda idx, l=lane, c=combo: self._set_lane_kind(l, idx, c))
+            combo.activated.connect(lambda idx, i=row, c=combo: self._set_lane_kind(self.lanes[i], idx, c))
             self.lane_table.setCellWidget(r, 1, combo)
             order = QWidget(); oh = QHBoxLayout(order); oh.setContentsMargins(0, 0, 0, 0); oh.setSpacing(2)
             up = QPushButton("↑"); up.setFixedWidth(28); up.setFixedHeight(28); up.setStyleSheet(self._compact_btn_css())
@@ -1707,11 +1721,8 @@ class LanesMixin:
             return
         self.lanes[idx], self.lanes[j] = self.lanes[j], self.lanes[idx]
         self._renumber_lanes()
-        self.gel.set_lanes(self.lanes)
-        self.profile.set_lanes(self.lanes if any(l.peaks is not None for l in self.lanes) else [])
-        self._rebuild_lane_table()
-        self.status.showMessage(tr("status_lane_reordered"))
         self._commit_lanes()
+        self.status.showMessage(tr("status_lane_reordered"))
 
     def _delete_lane(self, idx):
         """레인 하나만 삭제하고, 남은 레인 번호를 1,2,3...으로 재정렬한다."""
@@ -1720,12 +1731,8 @@ class LanesMixin:
         name = self.lanes[idx].name
         del self.lanes[idx]
         self._renumber_lanes()
-        self.gel.set_lanes(self.lanes)
-        self.profile.set_lanes(self.lanes if any(l.peaks is not None for l in self.lanes) else [])
-        self.result_table.setRowCount(0)
-        self._rebuild_lane_table()
-        self.status.showMessage(tr("status_lane_deleted", name=name, n=len(self.lanes)))
         self._commit_lanes()
+        self.status.showMessage(tr("status_lane_deleted", name=name, n=len(self.lanes)))
 
     def _on_lane_renamed(self, row, col):
         if col == 0 and row < len(self.lanes):
@@ -1911,10 +1918,19 @@ class LanesMixin:
                     repr([(name, args) for name, args in operations if name in PIXEL_OPS]))
         partial = edited_lane is not None or any(l.peaks is None for l in self.lanes)
         measured = []
+        previous = {}
         for lane in self.lanes:
             key = ((lane.x1, lane.x2), settings, tuple(lane.manual_bands), tuple(lane.excluded_peaks))
             if partial and lane is not edited_lane and lane.peaks is not None and lane.analysis_key == key:
                 continue
+            if (transformed and lane is edited_lane and lane.analysis_key is not None
+                    and lane.analysis_key[:2] == key[:2] and lane.quant_traces is not None
+                    and getattr(lane, '_measured_source', lambda: None)() is self._quant_source):
+                previous[lane] = {
+                    (int(t), int(b), int(peak)): (area, volume, trace)
+                    for (t, b), peak, area, volume, trace in zip(
+                        lane.peak_bounds, lane.peaks, lane.peak_area, lane.peak_volume, lane.quant_traces)
+                }
             lane.analyze(self._gray_orig, prom, dist, threshold_pct=thresh,
                          y_top=y_top, y_bot=y_bot, smear_max_px=smear_max_px, baseline=baseline,
                          suppress_spots=self.chk_spots.isChecked(), integration=None if transformed else integration)
@@ -1922,8 +1938,18 @@ class LanesMixin:
             measured.append(lane)
         source = self._quant_source if self._quant_source is not None else self._gray_orig
         if transformed:
-            SourceQuantitation(source, operations, not self._quant_uv).apply(
-                measured, raw=True, baseline=baseline, integration=integration)
+            import weakref
+            # Keep only the current transform, never an extra image after closing.
+            transform_key = settings[-2:]
+            if (getattr(self, '_source_transform_key', None) != transform_key
+                    or self._source_transform_ref() is not source):
+                self._source_transform = SourceQuantitation(weakref.proxy(source), operations, not self._quant_uv)
+                self._source_transform_ref = weakref.ref(source)
+                self._source_transform_key = transform_key
+            self._source_transform.apply(measured, raw=True, baseline=baseline,
+                                         integration=integration, previous=previous)
+            for lane in measured:
+                lane._measured_source = self._source_transform_ref
         if not transformed:
             for lane in measured:
                 if lane.peak_bounds is not None:
@@ -1963,12 +1989,16 @@ class LanesMixin:
     def _compute_mw(self):
         # Never retain a previous calibration when its marker was removed or
         # now has too few valid points (including undo/redo of marker settings).
-        for lane in self.lanes: lane.mw = []
+        def invalidate():
+            for lane in self.lanes:
+                lane.mw = []
+                lane._mw_key = None
+            return False
         self.mw_r2_label.setText(tr('mw_regression_placeholder'))
         markers = [l for l in self.lanes if l.kind == "marker"
                    and l.peaks is not None and len(l.peaks) > 0 and len(l.peaks) == len(l.marker_mw) >= 2]
         if not markers or self._gray_orig is None:
-            return False
+            return invalidate()
         H = self._gray_orig.shape[0]
         rf, logmw = [], []
         for lane in markers:
@@ -1977,7 +2007,7 @@ class LanesMixin:
                 if lane.marker_mw[i] > 0:
                     rf.append(lane.mw_reference_y(i) / H); logmw.append(np.log10(lane.marker_mw[i]))
         if len(rf) < 2:
-            return False
+            return invalidate()
 
         # rf 기준으로 정렬하고, 같은 rf가 중복되면(마커 레인이 여러 개라 위치가
         # 겹치는 경우) 평균을 내어 PCHIP에 필요한 '엄격히 증가하는 x'를 만든다.
@@ -1992,22 +2022,28 @@ class LanesMixin:
                 rf_uniq.append(x); logmw_uniq.append(y)
 
         if len(rf_uniq) < 2:
-            return False
+            return invalidate()
 
         # 마커 3점 이상이면 PCHIP(곡선이되 단조성 보장, 마커 점을 정확히
         # 통과)을 쓴다 — 선형회귀처럼 전체에 직선 하나를 욱여넣지 않아
         # 마커 사이에서 MW 순서가 뒤집히는 현상이 없다.
         from scipy.interpolate import PchipInterpolator
         from scipy.stats import linregress
-        pchip = PchipInterpolator(rf_uniq, logmw_uniq, extrapolate=True)
+        calibration = (tuple(rf_uniq), tuple(logmw_uniq))
         rf_min, rf_max = rf_uniq[0], rf_uniq[-1]
 
         # R²는 기존처럼 '선형 회귀했다면 얼마나 잘 맞았을까'를 참고 지표로만 보여준다
         # (PCHIP 자체는 점들을 정확히 통과하므로 그 자체의 R²는 항상 1이라 의미가 없다)
-        _, _, r_lin, _, _ = linregress(rf_uniq, logmw_uniq)
-        r2 = r_lin ** 2
+        if getattr(self, '_mw_calibration', None) != calibration:
+            pchip = PchipInterpolator(rf_uniq, logmw_uniq, extrapolate=True)
+            self._mw_model = (pchip, linregress(rf_uniq, logmw_uniq).rvalue ** 2)
+            self._mw_calibration = calibration
+        pchip, r2 = self._mw_model
 
         for lane in self.lanes:
+            if lane.peaks is None or lane.kind == "marker":
+                lane.mw = []
+                lane._mw_key = None
             if lane.peaks is None: continue
             if lane.kind == "marker":
                 # 마커는 사용자가 입력한 절대값이 정답이므로 보간/회귀로 덮어쓰지 않는다.
@@ -2016,9 +2052,12 @@ class LanesMixin:
                 lane.mw = [lane.marker_mw[i] if lane.marker_mw[i] > 0 else None for i in range(n)]
                 lane.mw += [None] * (len(lane.peaks) - n)
             else:
+                positions = tuple(lane.mw_reference_y(i) / H for i in range(len(lane.peaks)))
+                key = (calibration, self.chk_mw_extrapolate.isChecked(), positions)
+                if getattr(lane, '_mw_key', None) == key and len(lane.mw) == len(positions):
+                    continue
                 mw_list = []
-                for index in range(len(lane.peaks)):
-                    x = lane.mw_reference_y(index) / H
+                for x in positions:
                     # Outside the calibration range, omit by default; never
                     # present a clamped endpoint as a measured MW.
                     if x < rf_min or x > rf_max:
@@ -2033,6 +2072,7 @@ class LanesMixin:
                         value = float(pchip(x))
                     mw_list.append(round(10 ** value, 1) if np.isfinite(value) and -3 <= value <= 9 else None)
                 lane.mw = mw_list
+                lane._mw_key = key
         self.gel.update()
         self.mw_r2_label.setText(tr("mw_interp_result", r2=r2, n_markers=len(markers), n_points=len(rf_uniq)))
         self.status.showMessage(tr("status_mw_interp_done", r2=r2, n_markers=len(markers)))
@@ -2130,7 +2170,12 @@ class LanesMixin:
                 area = lane.peak_area[j] if lane.peak_area is not None else np.nan
                 inten = f"{area:.1f}" if np.isfinite(area) else "—"
                 vol = f"{lane.peak_volume[j]:.0f}" if lane.peak_volume is not None else "—"
-                for c, val in enumerate([lane.name, str(j + 1), mw, inten, vol]):
+                values = (lane.name, str(j + 1), mw, inten, vol)
+                first = self.result_table.item(r, 0)
+                signature = (id(lane), j, values, lane.color.rgba(), tip, lane.peak_area is None)
+                if first is not None and getattr(first, '_rendered', None) == signature:
+                    continue
+                for c, val in enumerate(values):
                     it = self.result_table.item(r, c)
                     if it is None:
                         it = QTableWidgetItem()
@@ -2145,6 +2190,7 @@ class LanesMixin:
                     if c == 3 and lane.peak_area is not None and not np.isfinite(area):
                         description = tr('peak_fit_failed')
                     it.setToolTip(val + '\n' + description + '\n' + tip)
+                self.result_table.item(r, 0)._rendered = signature
         tabs = self.result_lane_tabs
         previous = tabs.tabData(tabs.currentIndex())
         tabs.blockSignals(True)
@@ -2233,7 +2279,8 @@ class LanesMixin:
                               any(a <= y <= b for a, b in lane.manual_bands)):
             lane.quant_peak_y = None
         if self.run_analysis(edited_lane=lane):
-            self._commit_lanes()
+            # Analysis already refreshed the overlay, table and quantitation.
+            self._commit_lanes(synced=True)
 
     def _on_gel_band_selected(self, lane, band_index):
         if getattr(self, '_active_tool', None) == 'marker':

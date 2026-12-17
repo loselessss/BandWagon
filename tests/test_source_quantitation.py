@@ -139,6 +139,31 @@ class SourceQuantitationProjectTest(unittest.TestCase):
         self.win._dispose_closed_window()
         self.app.processEvents()
 
+    def test_partial_measurement_reuses_only_matching_source_and_settings(self):
+        from unittest.mock import patch
+        w = self.win
+        w._record_op('shear_correct', {'amount': 0, 'trapezoid': 80})
+        w._refresh_after_pixels_changed()
+        lane = Lane(1, 0, 99)
+        w.lanes = [lane]
+        w.sp_prom.setValue(99)
+        w.run_analysis()
+        self.assertTrue(len(lane.peaks))
+        transform = w._source_transform
+        with patch.object(transform, 'measure', wraps=transform.measure) as measure:
+            w.run_analysis(edited_lane=lane)
+            measure.assert_not_called()
+            w.sl_band_thresh.setValue(35)
+            w.run_analysis(edited_lane=lane)
+            self.assertTrue(measure.called)
+        w._quant_source = w._quant_source.copy()
+        w.run_analysis(edited_lane=lane)
+        self.assertIsNot(w._source_transform, transform)
+        area, volume = lane.peak_area.copy(), lane.peak_volume.copy()
+        w.run_analysis()
+        np.testing.assert_array_equal(lane.peak_area, area)
+        np.testing.assert_array_equal(lane.peak_volume, volume)
+
     def test_source_and_geometry_survive_save_reopen_and_undo(self):
         original = self.win._gray_orig.copy()
         self.win._record_op('shear_correct', {'amount': 0, 'trapezoid': 80})

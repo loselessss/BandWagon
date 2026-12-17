@@ -13,6 +13,43 @@ from bandwagon.models import Lane
 
 
 class LaneWorkflowTest(unittest.TestCase):
+    def test_reused_controls_follow_current_lane_and_history(self):
+        w = self.win
+        w._auto_lanes()
+        combo = w.lane_table.cellWidget(0, 1)
+        spans = [(l.x1, l.x2) for l in w.lanes]
+        with patch.object(w, '_replay_history', wraps=w._replay_history) as replay:
+            w._move_lane(0, 1)
+            self.assertIs(w.lane_table.cellWidget(0, 1), combo)
+            with patch.object(w, '_set_lane_kind') as change:
+                combo.activated.emit(0)
+                change.assert_called_once_with(w.lanes[0], 0, combo)
+            w._undo()
+            self.assertEqual([(l.x1, l.x2) for l in w.lanes], spans)
+            w._redo()
+            w._delete_lane(0)
+            self.assertEqual(w.lane_table.rowCount(), len(spans) - 1)
+            self.assertEqual(w.lanes[0].x1, spans[0][0])
+            replay.assert_not_called()
+
+    def test_detection_batches_rows_and_band_edit_preserves_history(self):
+        w = self.win
+        with patch.object(w, '_rebuild_lane_table', wraps=w._rebuild_lane_table) as rebuild, \
+                patch.object(w, '_replay_history', wraps=w._replay_history) as replay:
+            w._auto_lanes()
+            rebuild.assert_called_once()
+            w.run_analysis()
+            rebuild.reset_mock()
+            w._add_manual_band(w.lanes[0], 5, 11)
+            rebuild.assert_not_called()
+            replay.assert_not_called()
+        intervals = list(w.lanes[0].manual_bands)
+        self.assertTrue(intervals)
+        w._undo()
+        self.assertFalse(w.lanes[0].manual_bands)
+        w._redo()
+        self.assertEqual(w.lanes[0].manual_bands, intervals)
+
     def test_rebased_band_sensitivity_preserves_every_legacy_threshold(self):
         from bandwagon.models import project_band_sensitivity, band_prominence
         self.assertEqual(self.win.sp_prom.value(), 50)

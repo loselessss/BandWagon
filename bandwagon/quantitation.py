@@ -322,14 +322,22 @@ class SourceQuantitation:
         width = float(np.hypot(np.diff(tx), np.diff(ty)).sum())
         return volume/max(width, 1e-9), raw_sum if raw else volume
 
-    def apply(self, lanes, *, raw=False, baseline='linear', integration=None):
+    def apply(self, lanes, *, raw=False, baseline='linear', integration=None, previous=None):
         for lane in lanes:
             if lane.peak_bounds is None:
                 continue
             lane.quant_traces = [{} for _ in lane.peak_bounds] if raw else None
-            values = [self.measure(lane.x1, lane.x2, int(t), int(b), raw=raw,
-                                   trace=lane.quant_traces[i] if raw else None, baseline=baseline,
-                                   integration=integration, peak=int(lane.peaks[i]) if lane.peaks is not None else None)
-                      for i, (t, b) in enumerate(lane.peak_bounds)]
+            cached = previous.get(lane, {}) if previous else {}
+            values = []
+            for i, (t, b) in enumerate(lane.peak_bounds):
+                peak = int(lane.peaks[i]) if lane.peaks is not None else None
+                saved = cached.get((int(t), int(b), peak))
+                if raw and saved is not None:
+                    lane.quant_traces[i] = saved[2]
+                    values.append(saved[:2])
+                else:
+                    values.append(self.measure(lane.x1, lane.x2, int(t), int(b), raw=raw,
+                                               trace=lane.quant_traces[i] if raw else None,
+                                               baseline=baseline, integration=integration, peak=peak))
             lane.peak_area = np.array([v[0] for v in values])
             lane.peak_volume = np.array([v[1] for v in values])
