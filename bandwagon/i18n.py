@@ -160,7 +160,7 @@ STRINGS = {
         "workflow_to_results": "다음: 결과 확인 →",
         "workflow_empty_hint": "이미지를 열거나 붙여넣어 시작하세요. 프로젝트 파일도 열 수 있습니다.",
         "workflow_prepare_hint": "방향을 맞추고 젤을 자른 뒤 곡률·기울기를 보정하세요. 조정값은 즉시 반영되며 Ctrl+Z로 되돌릴 수 있습니다.",
-        "workflow_lanes_hint": "레인 위치와 폭을 잡고 레인 목록에서 이름과 유형을 지정하세요. 마커를 선택하면 설정창이 열립니다.",
+        "workflow_lanes_hint": "레인 위치와 폭을 잡고 레인 목록에서 이름과 유형을 지정하세요. 마커를 선택하면 오른쪽에서 기준값을 설정합니다.",
         "workflow_marker_hint": "Shift+드래그: 밴드 추가 · 우클릭 또는 선택 후 Delete: 제외 · Ctrl+Z: 되돌리기",
         "workflow_results_hint": "이미지에서 레인·밴드를 고르면 해당 결과로 이동합니다. 복사 옵션에서 내보낼 항목을 선택하세요.",
         "workflow_detect_hint": "레인을 지정하고 밴드 검출을 실행하세요. 상단 단계는 언제든 자유롭게 이동할 수 있습니다.",
@@ -305,7 +305,7 @@ STRINGS = {
         "chk_show_overlay_tip": "레인 박스·밴드 위치선·MW 값을 화면에서만 켜고 끕니다.\n저장/복사 시에는 그때 다시 묻습니다.",
         "chk_show_guides": "가이드 표시",
         "memory_edit_failed": "메모리가 부족해 보정을 취소하고 이전 작업을 유지했습니다. 다른 이미지 창을 닫은 뒤 다시 시도하세요.",
-        "chk_show_guides_tip": "보정 탭(회전/펴기)에서 격자+중앙 십자선 가이드를 켜고 끕니다.\n저장/내보내기 이미지에는 어차피 안 나타나는 화면 전용 보조선입니다.",
+        "chk_show_guides_tip": "모든 탭에서 격자와 중앙 십자선을 켜고 끕니다. 복사·저장 이미지에는 포함되지 않습니다.",
         "status_ready": "이미지를 열어 시작하세요.   정량은 항상 원본 기준으로 계산됩니다.",
         # 보정 탭
         "group_rotate_flip": "회전 / 반전",
@@ -356,6 +356,49 @@ STRINGS = {
         "tool_shear": "기울기",
         "tool_brightness": "밝기·대비",
         "tool_curve": "톤 커브",
+        "align_title": "마커 맞추기 · {name}",
+        "align_action": "선택 레인 마커 맞추기",
+        "align_saved": "프로젝트 마커",
+        "align_choose": "이미지에서 마커 레인을 선택하세요.",
+        "align_ref": "기준 kDa",
+        "align_red": "빨강",
+        "align_blue": "파랑",
+        "align_green": "초록",
+        "align_hint": "기준 밴드를 사진에서 클릭하세요. 0은 제외합니다.",
+        "align_manual": "kDa를 직접 입력하거나 프리셋을 선택하세요. 0은 제외합니다.",
+        "align_up": "↑ 위로",
+        "align_down": "↓ 아래로",
+        "align_reset": "초기화",
+        "align_apply": "적용",
+        "align_cancel": "취소",
+        "align_invalid": "0을 제외하고 큰 값부터 순서대로 2개 이상 입력하세요.",
+        "tool_repair": "사진 복원",
+        "ribbon_tip_repair": "배경의 얼룩과 버블을 표시용 이미지에서만 보정합니다.",
+        "repair_heal": "얼룩·작은 틈 메우기",
+        "repair_clone": "복제 도장",
+        "repair_bubble": "버블 제거",
+        "repair_radius": "브러시 반경 ",
+        "repair_hint_heal": "배경의 얼룩이나 좁은 틈을 클릭하거나 드래그하세요.",
+        "repair_hint_clone": "우클릭으로 배경을 지정하고 왼쪽 버튼으로 칠하세요.",
+        "repair_hint_bubble": "후보를 찾은 뒤 지울 원만 클릭하세요. 밴드와 겹치면 지우지 마세요.",
+        "repair_scan": "버블 후보 찾기",
+        "repair_light": "배경 밝기 균일화",
+        "repair_edge": "흑백 가장자리 메우기",
+        "repair_mark": "브러시 작업 영역 표시",
+        "repair_compare": "누르는 동안 복원 전 보기",
+        "repair_count": "복원 작업 {n}개",
+        "repair_last": "마지막 복원 취소",
+        "repair_clear": "복원 전체 초기화",
+        "repair_note": "표시·복사·저장 이미지에만 적용됩니다. 밴드를 수정하지 마세요. 회전·자르기·펴기 등 좌표를 바꾸면 복원 내역이 초기화됩니다.",
+        "repair_found": "후보 {n}개",
+        "repair_apply_all": "전체 반영",
+        "repair_applied": "{n}개 반영 · 검출 밴드와 겹친 후보 {skipped}개 제외",
+        "repair_glare": "빛 반사 제거",
+        "repair_sensitivity": "검출 민감도 ",
+        "repair_scan_glare": "반사광 후보 찾기",
+        "repair_hint_glare": "분홍 윤곽 안을 클릭해 배경 반사를 메웁니다. 검출 전에는 밴드를 보호할 수 없습니다.",
+        "repair_overlap": "검출된 밴드와 겹쳐 복원하지 않았습니다.",
+        "repair_limit": "복원 작업은 최대 500개입니다.",
         "tool_invert": "색상 반전",
         "tool_lane_adjust": "레인 조정",
         "tool_auto_lanes": "자동 검출",
@@ -368,7 +411,7 @@ STRINGS = {
         "marker_lane_label": "적용할 레인:",
         "marker_setup_action": "마커 지정",
         "marker_setup_no_lanes": "먼저 레인을 지정하세요.",
-        "marker_setup_needs_detection": "밴드 검출이 필요합니다. MW 입력을 누르면 먼저 검출합니다.",
+        "marker_setup_needs_detection": "검출 후 마커 사진에서 기준 밴드를 맞출 수 있습니다.",
         "marker_setup_detected": "검출된 밴드 {n}개 · 위에서 아래 순서로 MW를 입력하세요. 0은 제외합니다.",
         "tool_photos": "사진",
         "tool_align": "정렬",
@@ -396,7 +439,7 @@ STRINGS = {
         "btn_clear_all_lanes": "레인 전체 삭제",
         "btn_manage_marker_presets": "마커 프리셋 관리",
         "tool_marker_presets": "마커 프리셋",
-        "marker_preset_btn_tip": "자주 쓰는 단백질 마커(밴드별 분자량)를 등록/삭제합니다.\n레인 유형에서 마커를 선택하면 MW 입력창에서 프리셋을 사용할 수 있습니다.",
+        "marker_preset_btn_tip": "자주 쓰는 단백질 마커(밴드별 분자량)를 등록/삭제합니다.\n레인 유형에서 마커를 선택하면 오른쪽 패널에서 프리셋을 사용할 수 있습니다.",
         "group_vrange": "세로 분석 범위",
         "vrange_intro": "분석할 세로(이동거리) 구간을 지정합니다. 웰이나 염료 전선(dye front)처럼 정량에서 빼고 싶은 위/아래 구간을 제외할 때 씁니다.",
         "btn_vrange_mode_off": "범위 지정: 꺼짐",
@@ -419,10 +462,13 @@ STRINGS = {
         "btn_run_analysis": "밴드 검출",
         "reanalyze": "다시 분석",
         "add_band": "밴드 추가",
-        "exclude_band": "선택 밴드 제외",
+        "move_band": "이동",
+        "drag_move_band": "밴드를 잡고 같은 레인 안에서 위아래로 이동하세요. Esc: 취소",
+        "exclude_band": "제외",
         "spots": "얼룩 억제 (검출만)",
         "drag_band": "레인 안에서 밴드 위부터 아래까지 드래그하세요.",
-        "pick_band": "밴드를 먼저 클릭하세요.",
+        "pick_band": "제외할 밴드를 클릭하세요. Esc: 취소",
+        "band_needs_overlay": "밴드를 이동하거나 제외하려면 분석 오버레이 표시를 켜세요.",
         "invalid_band": "분석 범위 안에서 다른 수동 밴드와 겹치지 않게 지정하세요.",
         "marker_sequence": "위에서 아래 순서로 kDa를 입력하세요. 쉼표로 구분하고 건너뛸 위치는 0으로 표시하세요.",
         "marker_invalid_sequence": "0~10000 사이의 숫자를 입력하세요. 양수인 기준값이 두 개 이상 필요합니다.",
@@ -649,6 +695,7 @@ STRINGS = {
         "status_reset_done": "초기화되었습니다.",
         # 부팅 스플래시
         "splash_loading_ui": "화면을 그리는 중...",
+        "opening_preview": "원본 미리보기 · 편집 화면을 준비하고 있습니다…",
         "splash_loading_tabs": "탭 구성 중...",
         "splash_tab_adjust": "보정 도구 불러오는 중...",
         "splash_tab_warp": "펴기 도구 불러오는 중...",
@@ -753,7 +800,7 @@ STRINGS = {
             "· 마우스 휠: 확대/축소 (커서 위치 기준)<br>"
             "· 좌클릭 드래그(기본 상태) 또는 휠버튼 드래그: 화면 이동<br>"
             "· '분석 오버레이 표시' 체크: 레인 박스·밴드선·MW 표시를 화면에서만 켜고 끄기<br>"
-            "· 이미지 준비의 '가이드 표시' 체크: 격자+중앙 십자선 가이드를 켜고 끄기"
+            "· 미리보기 상단의 '가이드 표시': 모든 탭에서 격자와 중앙 십자선 켜기·끄기"
             "</p>"
 
             "<h3>기하 보정 도구</h3>"
@@ -805,7 +852,7 @@ STRINGS = {
             "이미 아는 값이라, 그 개수로 폭을 정확히 나눕니다)<br>"
             "· <b>레인 조정</b>을 고르고 이미지 위에서 좌우 드래그 = 레인 추가<br>"
             "· 레인 경계선 드래그 = 폭 조정, 레인 이름(라벨) 드래그 = 레인 통째로 이동<br>"
-            "· 테이블에서 유형을 '마커'로 바꾸면 MW 입력창이 바로 열립니다(다시 선택하면 재오픈)<br>"
+            "· 테이블에서 유형을 '마커'로 바꾸면 오른쪽에 마커 설정이 표시됩니다. 검출 후에는 사진에서 기준 밴드를 클릭하세요.<br>"
             "· 민감도는 <b>값이 클수록 더 약한 밴드까지</b> 검출합니다<br>"
             "· <b>경계 임계값</b>: 밴드 경계(=정량 적분 범위)를 조절합니다. 값이 클수록 "
             "피크에 더 가깝게 끊어 경계가 좁아지고, 밴드가 촘촘해 경계 영역이 서로 "
@@ -1104,7 +1151,7 @@ STRINGS = {
         "chk_show_overlay_tip": "Toggles lane boxes/band lines/MW labels on screen only.\nYou'll be asked again when saving/copying.",
         "chk_show_guides": "Show guides",
         "memory_edit_failed": "Not enough memory. The edit was cancelled and the previous work was retained. Close other image windows and try again.",
-        "chk_show_guides_tip": "Toggles the grid + center crosshair guide on the Adjust tab (rotate/warp).\nScreen-only -- it never appears in saved/exported images anyway.",
+        "chk_show_guides_tip": "Toggle the grid and center crosshair on any tab. Guides are not copied or saved.",
         "status_ready": "Open an image to get started.   Quantification is always computed from the raw image.",
         # Adjust tab
         "group_rotate_flip": "Rotate / Flip",
@@ -1155,6 +1202,49 @@ STRINGS = {
         "tool_shear": "Shear",
         "tool_brightness": "Brightness",
         "tool_curve": "Tone curve",
+        "align_title": "Align marker · {name}",
+        "align_action": "Align selected marker",
+        "align_saved": "Project marker",
+        "align_choose": "Select a marker lane on the image.",
+        "align_ref": "Anchor kDa",
+        "align_red": "Red",
+        "align_blue": "Blue",
+        "align_green": "Green",
+        "align_hint": "Click the reference band on the image. Zero skips a band.",
+        "align_manual": "Enter kDa or choose a preset. Zero skips a band.",
+        "align_up": "↑ Up",
+        "align_down": "↓ Down",
+        "align_reset": "Reset",
+        "align_apply": "Apply",
+        "align_cancel": "Cancel",
+        "align_invalid": "Enter at least two descending values. Zero skips a band.",
+        "tool_repair": "Retouch",
+        "ribbon_tip_repair": "Retouch the displayed image without changing measurements.",
+        "repair_heal": "Heal spots and gaps",
+        "repair_clone": "Clone stamp",
+        "repair_bubble": "Bubble removal",
+        "repair_radius": "Radius ",
+        "repair_hint_heal": "Click or drag over a spot or narrow gap in the background.",
+        "repair_hint_clone": "Right-click a background source, then paint with the left button.",
+        "repair_hint_bubble": "Find candidates and click only background bubbles. Avoid bands.",
+        "repair_scan": "Find bubbles",
+        "repair_light": "Even out lighting",
+        "repair_edge": "Fill black / white edges",
+        "repair_mark": "Show brush strokes",
+        "repair_compare": "Hold to see before",
+        "repair_count": "Edits: {n}",
+        "repair_last": "Remove last edit",
+        "repair_clear": "Clear all retouching",
+        "repair_note": "Display and export only. Do not edit bands. Geometry changes such as rotation or crop reset retouching.",
+        "repair_found": "Candidates: {n}",
+        "repair_apply_all": "Apply all",
+        "repair_applied": "Applied: {n} · Skipped due to band overlap: {skipped}",
+        "repair_glare": "Remove glare",
+        "repair_sensitivity": "Sensitivity ",
+        "repair_scan_glare": "Find glare",
+        "repair_hint_glare": "Click inside a pink outline to fill background glare. Only detected bands are protected.",
+        "repair_overlap": "Not applied: overlaps a detected band.",
+        "repair_limit": "Maximum 500 edits.",
         "tool_invert": "Invert",
         "tool_lane_adjust": "Lane setup",
         "tool_auto_lanes": "Auto detect",
@@ -1167,7 +1257,7 @@ STRINGS = {
         "marker_lane_label": "Apply to lane:",
         "marker_setup_action": "Set marker",
         "marker_setup_no_lanes": "Assign lanes first.",
-        "marker_setup_needs_detection": "Bands need detection. Enter MW will detect them first.",
+        "marker_setup_needs_detection": "Detect bands before aligning the reference on the image.",
         "marker_setup_detected": "{n} detected bands · Enter MW from top to bottom. Zero excludes a band.",
         "tool_photos": "Photos",
         "tool_align": "Align",
@@ -1195,7 +1285,7 @@ STRINGS = {
         "btn_clear_all_lanes": "Clear All Lanes",
         "btn_manage_marker_presets": "Manage Marker Presets",
         "tool_marker_presets": "Marker Presets",
-        "marker_preset_btn_tip": "Add/remove frequently-used protein markers (molecular weight per band).\nSelect Marker as a lane type to use presets in the MW entry dialog.",
+        "marker_preset_btn_tip": "Add/remove frequently-used protein markers (molecular weight per band).\nSelect Marker as a lane type to use presets in the marker panel.",
         "group_vrange": "Vertical Analysis Range",
         "vrange_intro": "Restrict band detection to a vertical (migration-distance) window — e.g. to exclude the wells or the dye front from quantification.",
         "btn_vrange_mode_off": "Range Mode: Off",
@@ -1218,10 +1308,13 @@ STRINGS = {
         "btn_run_analysis": "Detect bands",
         "reanalyze": "Reanalyze",
         "add_band": "Add band",
-        "exclude_band": "Exclude selected",
+        "move_band": "Move",
+        "drag_move_band": "Drag a band up or down within its lane. Esc cancels.",
+        "exclude_band": "Exclude",
         "spots": "Suppress spots (detection only)",
         "drag_band": "Drag from top to bottom of a band within the lane.",
-        "pick_band": "Click a band first.",
+        "pick_band": "Click a band to exclude it. Esc cancels.",
+        "band_needs_overlay": "Show the analysis overlay to move or exclude bands.",
         "invalid_band": "Stay within the analysis range and avoid other manual bands.",
         "marker_sequence": "Enter kDa from top to bottom, separated by commas. Use 0 to skip a position.",
         "marker_invalid_sequence": "Enter values from 0 to 10000 with at least two positive references.",
@@ -1448,6 +1541,7 @@ STRINGS = {
         "status_reset_done": "Reset complete.",
         # Boot splash
         "splash_loading_ui": "Drawing the screen...",
+        "opening_preview": "Original preview · Preparing editor…",
         "splash_loading_tabs": "Building tabs...",
         "splash_tab_adjust": "Loading adjust tools...",
         "splash_tab_warp": "Loading warp tools...",
@@ -1553,7 +1647,7 @@ STRINGS = {
             "· Mouse wheel: zoom in/out (centered on the cursor)<br>"
             "· Left-click drag (default) or middle-button drag: pan<br>"
             "· 'Show analysis overlay' checkbox: toggles lane boxes/band lines/MW labels on screen only<br>"
-            "· 'Show guides' in Prepare image: toggles the grid + center crosshair guide (rotate/warp)"
+            "· 'Show guides' above the preview: toggle the grid and center crosshair on any tab."
             "</p>"
 
             "<h3>Geometry Tools</h3>"
@@ -1605,7 +1699,7 @@ STRINGS = {
             "(you already know this, so it splits the width by exactly that count)<br>"
             "· Select <b>Lane adjustment</b> and drag left-right on the image to add a lane<br>"
             "· Drag a lane edge to resize it; drag a lane's name label to move the whole lane<br>"
-            "· Switching a lane's type to 'Marker' opens the MW entry dialog right away (reselecting reopens it)<br>"
+            "· Switching a lane's type to 'Marker' opens the marker panel right away (reselecting reopens it)<br>"
             "· Higher sensitivity detects <b>even weaker bands</b><br>"
             "· <b>Boundary Threshold</b>: sets the band boundary (= quantification integration "
             "range). Higher values cut closer to the peak (narrower boundary) — raise this if "

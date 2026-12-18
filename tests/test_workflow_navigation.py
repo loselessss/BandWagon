@@ -119,10 +119,10 @@ class WorkflowNavigationTest(unittest.TestCase):
         self.win.lane_table.item(0, 0).setText('Sample A')
         self.win.lane_table.item(1, 0).setText('Ladder')
         combo = self.win.lane_table.cellWidget(1, 1)
-        with patch('bandwagon.lanes.MarkerDialog') as dialog:
-            dialog.return_value.values.return_value = [100, 50, 25]
-            combo.activated[int].emit(1)
-            dialog.assert_called_once()
+        combo.activated[int].emit(1)
+        self.assertIsNotNone(self.win.gel.marker_editor)
+        self.win.gel.marker_editor.fill([100, 50, 25])
+        self.win.gel.marker_editor.accept()
         self.assertTrue(all(lane.peaks is None for lane in self.win.lanes))
         self.win.workflow_next.click()
         self.assertEqual(self.win.ribbon.currentIndex(), 3)
@@ -158,16 +158,14 @@ class WorkflowNavigationTest(unittest.TestCase):
         self.assertEqual(self.win._active_tool, 'marker')
         self.assertFalse(self.win.btn_marker_review.isHidden())
         self.assertIn('3', self.win.marker_review_notice.text())
-        with patch('bandwagon.lanes.MarkerDialog') as dialog:
-            dialog.return_value.preset_combo.findText.return_value = -1
-            dialog.return_value.exec_.return_value = 0
-            self.win.btn_marker_review.click()
+        self.win.btn_marker_review.click()
+        self.assertIsNotNone(self.win.gel.marker_editor)
+        self.win._close_marker_editor()
         self.assertTrue(self.win._prepared_marker_pending)
-        with patch('bandwagon.lanes.MarkerDialog') as dialog:
-            dialog.return_value.preset_combo.findText.return_value = -1
-            dialog.return_value.exec_.return_value = 1
-            dialog.return_value.values.return_value = [100, 50, 25]
-            self.win.btn_marker_review.click()
+        self.win.btn_marker_review.click()
+        self.assertIsNotNone(self.win.gel.marker_editor)
+        self.win.gel.marker_editor.fill([100, 50, 25])
+        self.win.gel.marker_editor.accept()
         self.assertEqual(self.win._active_tool, 'marker')
         self.assertEqual(self.win.lanes[0].kind, 'marker')
         self.assertTrue(self.win.lanes[1].mw)
@@ -180,11 +178,13 @@ class WorkflowNavigationTest(unittest.TestCase):
         self.win.lane_table.item(0, 0).setText('Control')
         self.win.lane_table.item(1, 0).setText('Standard')
         combo = self.win.lane_table.cellWidget(1, 1)
-        with patch.object(self.win, 'run_analysis') as analyze, patch('bandwagon.lanes.MarkerDialog') as dialog:
-            dialog.return_value.values.return_value = [100, 50, 25]
+        with patch.object(self.win, 'run_analysis') as analyze:
             combo.activated[int].emit(1)
+            self.assertIsNotNone(self.win.gel.marker_editor)
+            self.win.gel.marker_editor.fill([100, 50, 25])
+            self.win.gel.marker_editor.accept()
             self.win._auto_lanes()
-            analyze.assert_not_called(); dialog.assert_called_once()
+            analyze.assert_not_called()
         self.assertEqual([lane.name for lane in self.win.lanes], ['Control', 'Standard'])
         self.assertEqual([lane.kind for lane in self.win.lanes], ['sample', 'marker'])
         self.assertTrue(all(lane.peaks is None for lane in self.win.lanes))
@@ -194,9 +194,10 @@ class WorkflowNavigationTest(unittest.TestCase):
         preset = {'name': 'Saved marker', 'mw': [100, 50, 25]}
         self.win.marker_preset_combo.addItem(preset['name'], preset)
         self.win.marker_preset_combo.setCurrentIndex(self.win.marker_preset_combo.count() - 1)
-        with patch('bandwagon.lanes.MarkerDialog') as dialog:
-            dialog.return_value.values.return_value = [100, 50, 25]
-            self.win.lane_table.cellWidget(0, 1).activated[int].emit(1)
+        self.win.lane_table.cellWidget(0, 1).activated[int].emit(1)
+        self.assertIsNotNone(self.win.gel.marker_editor)
+        self.win.gel.marker_editor.fill([100, 50, 25])
+        self.win.gel.marker_editor.accept()
         self.win.lane_table.cellWidget(0, 1).activated[int].emit(0)
         self.assertFalse(self.win._prepared_marker_pending)
         self.win.run_analysis()
@@ -370,9 +371,10 @@ class WorkflowNavigationTest(unittest.TestCase):
         presets = [{'name': 'Very long manufacturer and marker preset ' * 8, 'mw': [100, 50, 25]}]
         with patch('bandwagon.lanes.load_marker_presets', return_value=presets):
             self.win._select_ribbon_tool('manual_lanes')
-            with patch('bandwagon.lanes.MarkerDialog') as dialog:
-                dialog.return_value.values.return_value = [100, 50, 25]
-                self.win._set_lane_kind(self.win.lanes[0], 1, self.win.lane_table.cellWidget(0, 1))
+            self.win._set_lane_kind(self.win.lanes[0], 1, self.win.lane_table.cellWidget(0, 1))
+            self.assertIsNotNone(self.win.gel.marker_editor)
+            self.win.gel.marker_editor.fill([100, 50, 25])
+            self.win.gel.marker_editor.accept()
             self.win._select_ribbon_tool('marker')
             self.win._update_marker_presets()
         self.win.resize(900, 620); self.win.show(); self.app.processEvents()

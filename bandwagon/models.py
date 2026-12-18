@@ -111,8 +111,10 @@ class Lane:
         self.name = f"Lane {idx + 1}"
         self.kind = "sample"
         self.marker_mw = []
+        self.marker_series = []
         self.excluded_peaks = []
         self.manual_bands = []
+        self.covered_peaks = ()
         self.bsa_amount = 0.0
         self.bsa_concentration = None
         self.bsa_load = None
@@ -157,6 +159,7 @@ class Lane:
             "idx": self.idx, "x1": self.x1, "x2": self.x2,
             "name": self.name, "kind": self.kind,
             "marker_mw": list(self.marker_mw), "bsa_amount": self.bsa_amount,
+            "marker_series": list(self.marker_series),
             "excluded_peaks": list(self.excluded_peaks),
             "manual_bands": [list(pair) for pair in self.manual_bands],
             "bsa_concentration": self.bsa_concentration, "bsa_load": self.bsa_load,
@@ -172,6 +175,7 @@ class Lane:
         lane.kind = d.get("kind", "sample")
         if lane.kind not in ('sample', 'marker', 'bsa', 'hidden'): lane.kind = 'sample'
         lane.marker_mw = list(d.get("marker_mw", []))
+        lane.marker_series = list(d.get("marker_series", []))
         lane.excluded_peaks = [int(y) for y in d.get('excluded_peaks', [])]
         lane.manual_bands = [(int(a), int(b)) for a, b in d.get('manual_bands', [])]
         lane.bsa_amount = float(d.get("bsa_amount", 0.0))
@@ -280,6 +284,10 @@ class Lane:
                 peak_volume = peak_volume[keep]
                 peak_bounds = [b for b, k in zip(peak_bounds, keep) if k]
 
+        # Keep the automatic peaks covered by a manual interval so moving it
+        # does not reveal a duplicate at the old position.
+        self.covered_peaks = tuple(int(p) for p in peaks
+                                   if any(a <= p <= b for a,b in self.manual_bands))
         if self.excluded_peaks or self.manual_bands:
             # Manual intervals take precedence; never integrate a pixel twice.
             bands = []

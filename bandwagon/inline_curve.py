@@ -74,8 +74,6 @@ class InlineCurve(QWidget):
         self.points = [(float(x), self.baseline) for x in np.linspace(0, self.width - 1, 5)]
         self.drag = None; self.original = False
         self.group_start = None
-        self.previous_overlay = self.gel.show_overlay
-        self.gel.show_overlay = False
         source = window._apply_color_pipeline(window._orig)
         ratio = min(1, 1000 / max(source.size))
         self.small = source.resize((max(2, round(source.width * ratio)),
@@ -179,7 +177,6 @@ class InlineCurve(QWidget):
         self.window._inline_curve = None
         self.window.correction_tabs.setEnabled(True)
         self.window.btn_undo.setEnabled(self.previous_undo)
-        self.gel.show_overlay = self.previous_overlay
         self.small = None
         self.overlay.hide(); self.overlay.deleteLater()
         self.hide(); self.deleteLater()

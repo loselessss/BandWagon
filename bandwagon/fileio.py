@@ -17,17 +17,20 @@ import json
 import os
 import zipfile
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageGrab
 from PyQt5.QtGui import QImage
+from PyQt5.QtCore import Qt, QEventLoop
+from PyQt5.QtWidgets import QLabel, QVBoxLayout
 from PyQt5.QtWidgets import QApplication, QAction, QDialog, QFileDialog, QMessageBox
 
 from .i18n import tr
 from .theme import *
 from .meta import APP_NAME, APP_VERSION, GELPROJ_FORMAT_VERSION
-from .imaging import copy_pil_image_to_clipboard
+from .imaging import copy_pil_image_to_clipboard, image_histogram, pil_to_pixmap
 from .models import CurveModel, Lane, band_prominence, project_band_sensitivity
 from .dialogs import _dialog_style
 from .export_dialog import ExportDialog, render_export
@@ -54,6 +57,30 @@ def _save_recent_files(paths):
         _RECENT_FILES_PATH.write_text(json.dumps(paths, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception:
         pass  # 저장 실패해도(권한 등) 앱 동작에는 영향 없음
+
+
+def _read_project(path):
+    with zipfile.ZipFile(path) as z:
+        project = json.loads(z.read('project.json').decode('utf-8'))
+        with z.open('image.png') as stream, Image.open(stream) as img:
+            image = img.convert('RGB')
+        names = z.namelist()
+        wb = z.read('wb_gray_override.png') if 'wb_gray_override.png' in names else None
+        quant = z.read('quant_source.png') if 'quant_source.png' in names else None
+        geometry = json.loads(z.read('quant_geometry.json')) if 'quant_geometry.json' in names else None
+        if (quant is None) != (geometry is None):
+            raise ValueError('Incomplete original-pixel quantitation data')
+    return project, image, wb, quant, geometry
+
+
+def _prepare_pixels(image, channel):
+    # Worker owns only read-only PIL input, never Qt objects.
+    gray = np.array(image.convert('L'), dtype=np.uint8)
+    histogram = image_histogram(image, channel)
+    digest = hashlib.sha256()
+    for y in range(0, image.height, 256):
+        digest.update(image.crop((0,y,image.width,min(image.height,y+256))).tobytes())
+    return gray, histogram, digest.hexdigest()
 
 
 class FileIOMixin:
@@ -103,13 +130,82 @@ class FileIOMixin:
         """지금 창이 비어있으면 그 자리에 열고, 아니면(이미 뭔가 열려 있으면)
         내용을 바꾸지 않고 새 창을 띄운다 — open_anything()과 "최근 파일"
         메뉴가 공유하는 판단 로직."""
-        if self._orig is None:
-            self.open_path_smart(path)
+        path = str(path)
+        if path.lower().endswith('.bwcomposite'):
+            win = self._target_window()
+            win.open_path_smart(path)
+            if win is not self:
+                win.show()
             return
-        win = self.__class__(None, splash=None)   # Analyzer를 여기서 직접 import하면 순환 참조가 생김
+        if getattr(self, '_opening_file', False):
+            return
+        self._opening_file = True
+        preview = None
+        win = None
+        try:
+            project = None
+            if path.lower().endswith('.bandwagon'):
+                project = _read_project(path)
+                image = project[1]
+            else:
+                with Image.open(path) as src:
+                    image = src.convert('RGB')
+            new_window = self._orig is not None
+            if new_window or image.width*image.height >= 1000000 or project:
+                preview = self._show_open_preview(image)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(_prepare_pixels, image, 'RGB' if new_window else self._ch)
+                win = self._target_window()
+                pixels = future.result()
+                if project:
+                    if not win.open_project(path, prepared=project, pixels=pixels):
+                        if new_window:
+                            win._dispose_closed_window()
+                        return
+                else:
+                    win._orig = image
+                    win._after_load(Path(path).name, pixels=pixels)
+                if new_window:
+                    win.show()
+                win.repaint()
+                win._add_recent_file(path)
+        except Exception as ex:
+            if win is not None and win is not self and not win.isVisible():
+                win._dispose_closed_window()
+            if preview is not None:
+                preview.hide()
+            self._warn(tr('open_failed_title'), str(ex))
+        finally:
+            if preview is not None:
+                preview.hide()
+                preview.deleteLater()
+            self._opening_file = False
+
+    def _target_window(self):
+        if self._orig is None:
+            return self
+        win = self.__class__(None, splash=None)
         self.__class__._open_windows.append(win)
-        win.open_path_smart(path)
-        win.show()
+        return win
+
+    def _show_open_preview(self, image):
+        # Only the thumbnail is temporary. Editing always starts at full resolution.
+        scale = min(1., self.width()*.75/image.width, self.height()*.75/image.height)
+        size = tuple(max(1,round(n*scale)) for n in image.size)
+        thumb = image.resize(size, Image.Resampling.BILINEAR, reducing_gap=1.5)
+        pixmap = pil_to_pixmap(thumb)
+        panel = QLabel(self, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus)
+        layout = QVBoxLayout(panel)
+        photo = QLabel()
+        photo.setPixmap(pixmap)
+        photo.setAlignment(Qt.AlignCenter)
+        layout.addWidget(photo)
+        layout.addWidget(QLabel(tr('opening_preview')))
+        panel.adjustSize()
+        panel.move(self.frameGeometry().center() - panel.rect().center())
+        panel.show()
+        QApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
+        return panel
 
     def new_window(self):
         """완전히 빈 새 창을 하나 더 연다 — 파일 선택 없이 그냥 새 세션을
@@ -214,7 +310,7 @@ class FileIOMixin:
         except Exception as ex:
             self._warn(tr("open_failed_title"), str(ex))
 
-    def _reset_session_state(self):
+    def _reset_session_state(self, pixels=None, *, restoring=False):
         """현재 self._orig 기준으로 레인/코너/자르기/정밀회전/커브/밝기·대비를
         기본값으로 되돌리고 분석용 데이터를 다시 계산한다(self._orig 자체는
         호출부가 미리 설정). 편집 기록(_edit_pristine/_edit_ops/_edit_pos)도
@@ -222,6 +318,8 @@ class FileIOMixin:
         자동 재설정된다."""
         self._detach_recovery()
         self._return_from_lane_edit = False
+        self.retouch.load([])
+        self._close_marker_editor()
         self._project_marker_preset = None
         previous_history_suspended = self._history_suspended
         self._history_suspended = True
@@ -275,15 +373,21 @@ class FileIOMixin:
         self.profile.set_lanes([]); self.std_view.clear()
         self.result_table.setRowCount(0)
         self.memo_edit.setPlainText("")
-        if self._orig is not None:
+        if pixels is not None:
+            self._gray_orig, histogram, digest = pixels
+            self._img_hash_cache = (self._orig, digest)
+            self.curve.set_histogram(histogram)
+        elif self._orig is not None:
             self._gray_orig = (self._wb_gray_override if self._wb_gray_override is not None
                                else np.array(self._orig.convert("L"), dtype=np.uint8))
-            self.curve.set_histogram(self._hist_for(self._ch))
+            if not restoring:
+                self.curve.set_histogram(self._hist_for(self._ch))
         else:
             self._gray_orig = None
             self.curve.set_histogram(None)
         self._update_vrange_label()   # _gray_orig가 확정된 뒤라야 전체 높이(H)가 맞게 표시됨
-        self._refresh_display()
+        if not restoring:
+            self._refresh_display()
         self._snapshot_document_baseline()
         self._history_suspended = previous_history_suspended
         # 방금 리셋한 상태를 "저장된 상태" 기준으로 잡는다 — 프로젝트를 연
@@ -317,6 +421,7 @@ class FileIOMixin:
             "contrast": self.sl_contrast.value(),
             "channel": self._ch,
             "band_display_style": self._band_display_style,
+            "retouch": self.retouch.edits,
             "mw_extrapolate": self.chk_mw_extrapolate.isChecked(),
             "curves": {ch: m.to_dict() for ch, m in self.curves.items()},
             "lanes": [lane.to_dict() for lane in self.lanes],
@@ -377,7 +482,7 @@ class FileIOMixin:
             self._dispose_closed_window()
         event.accept()
 
-    def _after_load(self, name):
+    def _after_load(self, name, pixels=None, *, restoring=False):
         if getattr(self, "_inline_curve", None) is not None:
             self._inline_curve.finish()
         self._pristine_wb_gray_override = None
@@ -386,7 +491,7 @@ class FileIOMixin:
         self._pristine_quant_uv = False
         self._base_title = f"{name} — {APP_NAME} v{self._version_label}"
         self._pristine_orig = self._orig.copy()   # 전체 초기화 시 복귀할 기준
-        self._reset_session_state()   # _saved_snapshot을 방금 리셋한 상태 기준으로 갱신
+        self._reset_session_state(pixels=pixels, restoring=restoring)
         self._select_ribbon_tool('rotate')
         self._refresh_title()
 
@@ -500,6 +605,7 @@ class FileIOMixin:
             "contrast": self.sl_contrast.value(),
             "channel": self._ch,
             "band_display_style": self._band_display_style,
+            "retouch": self.retouch.edits,
             "mw_extrapolate": self.chk_mw_extrapolate.isChecked(),
             "curves": {ch: m.to_dict() for ch, m in self.curves.items()},
             "lanes": [lane.to_dict() for lane in self.lanes],
@@ -669,28 +775,19 @@ class FileIOMixin:
         except Exception as ex:
             self._warn(tr("open_failed_title"), str(ex))
 
-    def open_project(self, path=None):
+    def open_project(self, path=None, *, prepared=None, pixels=None):
         if path is None:
             path, _ = QFileDialog.getOpenFileName(self, tr("toolbar_project_open"), self._last_dir,
                                                   tr("gelproj_filter"))
             if not path:
                 return
         try:
-            with zipfile.ZipFile(path, "r") as z:
-                project = json.loads(z.read("project.json").decode("utf-8"))
-                img_bytes = z.read("image.png")
-                names = z.namelist()
-                wb_gray_bytes = z.read("wb_gray_override.png") if "wb_gray_override.png" in names else None
-                quant_bytes = z.read('quant_source.png') if 'quant_source.png' in names else None
-                quant_geometry = (json.loads(z.read('quant_geometry.json'))
-                                  if 'quant_geometry.json' in names else None)
-                if (quant_bytes is None) != (quant_geometry is None):
-                    raise ValueError('Incomplete original-pixel quantitation data')
+            project, image, wb_gray_bytes, quant_bytes, quant_geometry = prepared or _read_project(path)
             if project.get("format_version", 1) > GELPROJ_FORMAT_VERSION:
                 self._warn(tr("version_warning_title"), tr("version_warning_msg"))
 
-            self._orig = Image.open(io.BytesIO(img_bytes)).convert("RGB")
-            self._after_load(Path(path).name)   # _gray_orig 재계산 등 표준 초기화
+            self._orig = image
+            self._after_load(Path(path).name, pixels=pixels, restoring=True)
 
             # WB 합성으로 저장된 프로젝트라면, _after_load가 방금 자동 계산한
             # 그레이스케일(블렌드 이미지에서 파생 — 마커 글자가 섞여 부정확)을
@@ -702,7 +799,6 @@ class FileIOMixin:
                     Image.open(io.BytesIO(wb_gray_bytes)).convert("L"), dtype=np.uint8)
                 self._gray_orig = self._wb_gray_override
                 self._pristine_wb_gray_override = self._wb_gray_override.copy()
-                self.curve.set_histogram(self._hist_for(self._ch))
 
             if quant_bytes is not None:
                 from .quantitation import SourceQuantitation
@@ -728,7 +824,6 @@ class FileIOMixin:
                     self.curves[ch] = CurveModel.from_dict(cdict)
             self.curve.model = self.curves[self._ch]
             self.curve._sel = None
-            self.curve.set_histogram(self._hist_for(self._ch))
             self._snapshot_adjust_baseline()
 
             self.lanes = [Lane.from_dict(d) for d in project.get("lanes", [])]
@@ -741,6 +836,7 @@ class FileIOMixin:
                 "channel": project.get("channel", "RGB"),
                 "memo": project.get("memo", ""),
                 "band_display_style": project.get("band_display_style", "area"),
+                "retouch": project.get("retouch", []),
                 "mw_extrapolate": project.get('mw_extrapolate', False),
                 "analysis_params": {
                     "band_sensitivity": project_band_sensitivity(ap),
@@ -755,7 +851,7 @@ class FileIOMixin:
                     "suppress_spots": ap.get("suppress_spots", False),
                     "vrange": ap.get("vrange"),
                 },
-            })
+            }, histogram=pixels[1] if pixels and project.get("channel", "RGB") == self._ch else None)
             self._snapshot_document_baseline()
 
             self._refresh_display()

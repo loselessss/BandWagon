@@ -132,6 +132,22 @@ def lane_band_residual(gray, count, yrange=None, sensitivity=50):
     return residual, xs
 
 
+def image_histogram(image, channel):
+    counts = np.zeros(256, dtype=np.int64)
+    for top in range(0, image.height, 128):
+        block = np.asarray(image.crop((0, top, image.width, min(top+128, image.height))))
+        if channel == 'RGB':
+            # Same floor((r+g+b)/3), without reducing millions of short rows.
+            values = block[:,:,0].astype(np.uint16)
+            values += block[:,:,1]
+            values += block[:,:,2]
+            values //= 3
+        else:
+            values = block[:,:,('Red','Green','Blue').index(channel)]
+        counts += np.bincount(values.ravel(), minlength=256)
+    return counts / max(1, counts.max())
+
+
 def pil_to_qimage(img):
     """PIL 이미지를 알파 채널 손실 없이 독립적인 QImage로 변환한다."""
     img = img.convert("RGBA")
@@ -143,7 +159,12 @@ def pil_to_qimage(img):
 
 
 def pil_to_pixmap(img):
-    result = QPixmap.fromImage(pil_to_qimage(img))
+    if img.mode == 'RGB':
+        # Qt converts RGB888 into the native pixmap format before data expires.
+        data = img.tobytes()
+        result = QPixmap.fromImage(QImage(data, img.width, img.height, img.width*3, QImage.Format_RGB888))
+    else:
+        result = QPixmap.fromImage(pil_to_qimage(img))
     if result.isNull():
         raise MemoryError("Unable to allocate display pixmap")
     return result

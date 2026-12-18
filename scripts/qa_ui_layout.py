@@ -18,7 +18,7 @@ from PyQt5.QtWidgets import QApplication
 from bandwagon.app import Analyzer
 from bandwagon.export_dialog import ExportDialog
 from bandwagon.models import Lane
-from bandwagon.dialogs import MarkerDialog, MarkerPresetManager
+from bandwagon.dialogs import MarkerPresetManager
 from bandwagon.composite import CompositeStudio
 from bandwagon.update_dialog import UpdateDialog
 from types import SimpleNamespace
@@ -112,8 +112,12 @@ def main():
         dialog.grab().save(str(output / f"export-{scale}.png"))
         print(f"scale={scale}: main={win.width()}x{win.height()}, export={dialog.width()}x{dialog.height()}")
         dialog.reject()
+        win._select_ribbon_tool('marker')
+        win._open_marker_editor(win.lanes[0])
+        app.processEvents()
+        win.grab().save(str(output / f"marker-{scale}.png"))
+        win._close_marker_editor()
         fixtures = [
-            ('marker', MarkerDialog(4, [100, 75, 50, 25], win)),
             ('presets', MarkerPresetManager([], win)),
             ('composite', CompositeStudio(win)),
             ('update', UpdateDialog(SimpleNamespace(current_version='2.5.1', portable=False),

@@ -78,10 +78,6 @@ class Analyzer(RibbonMixin, StyleMixin, GeometryMixin, LanesMixin, FileIOMixin, 
         # 무관 — render_analysis_overlay()와 GelView.paintEvent() 양쪽이
         # 이 값을 참조해 그리는 방식을 바꾼다.
         self._band_display_style = "area"
-        # 보정 탭(회전/펴기)에서 격자+중앙 십자선 가이드를 켤지 — 체크박스로
-        # 사용자가 직접 끌 수 있다. 탭 자체가 다른 탭이면 이 값이 True여도
-        # 가이드는 안 보인다(_on_tab_changed가 둘 다 확인).
-        self._guides_enabled = True
         self._pristine_orig = None  # 불러온 직후의 원본 (전체 초기화 시 이 상태로 복귀)
         self._rot_base = None      # 정밀 회전 미리보기용 스냅샷 (세션 시작 시점 원본)
         self._curve_base = None    # 부채꼴(곡률) 보정 미리보기용 스냅샷 (세션 시작 시점 원본)
@@ -344,6 +340,12 @@ class Analyzer(RibbonMixin, StyleMixin, GeometryMixin, LanesMixin, FileIOMixin, 
         zoom_row.addWidget(zoom_out); zoom_row.addWidget(zoom_in)
         zoom_row.addWidget(self.zoom_label); zoom_row.addWidget(zoom_reset)
         zoom_row.addStretch()
+        self.chk_guides = QCheckBox(tr("chk_show_guides"))
+        self.chk_guides.setChecked(True)
+        self.chk_guides.setStyleSheet(f"color:{MUTE};font-size:10px;" + self._checkbox_css())
+        self.chk_guides.setToolTip(tr("chk_show_guides_tip"))
+        self.chk_guides.toggled.connect(self._on_guides_toggled)
+        zoom_row.addWidget(self.chk_guides)
         self.chk_overlay = QCheckBox(tr("chk_show_overlay"))
         self.chk_overlay.setChecked(True)
         self.chk_overlay.setStyleSheet(f"color:{MUTE};font-size:10px;" + self._checkbox_css())
@@ -359,6 +361,7 @@ class Analyzer(RibbonMixin, StyleMixin, GeometryMixin, LanesMixin, FileIOMixin, 
         lv.addWidget(self.canvas_mode_hint)
 
         self.gel = GelView()
+        self.gel.show_guides = self.chk_guides.isChecked()
         self.gel.laneAdded.connect(self._on_lane_added)
         self.gel.laneEdgeChanged.connect(self._on_lane_edge_changed)
         self.gel.cornerChanged.connect(self._on_corner_changed)

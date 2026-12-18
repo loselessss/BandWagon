@@ -277,10 +277,11 @@ class GelView(CropToolMixin, QWidget):
     zoomChanged = pyqtSignal(float)  # 현재 줌 배율(1.0 = 100%)
     bandSelected = pyqtSignal(object, int)  # 이미지에서 선택한 (레인, 밴드 번호)
     bandAdded = pyqtSignal(object, int, int)
+    bandMoved = pyqtSignal(object, int, int)
     bandExcludeRequested = pyqtSignal()
     bandEditCancelled = pyqtSignal()
     band_editable = False
-    adding_band = False
+    band_tool = None
     _band_start = None
     laneSelected = pyqtSignal(object)
     laneRenameRequested = pyqtSignal(object)
@@ -307,7 +308,7 @@ class GelView(CropToolMixin, QWidget):
         self.selected_band = None  # (lane, band_index) — 결과 표에서 고른 밴드를 캔버스에서 굵게 강조
         self.quant_candidates = set()
         self.selected_lane = None
-        self.show_guides = False  # 회전/펴기 보정 중 격자+중앙 십자선 가이드 표시 여부
+        self.show_guides = False  # 화면 전용 격자와 중앙 십자선
         self._lane_a = None
         self._lane_b = None
         self._lane_edge_drag = None   # (lane, "x1"|"x2") 레인 경계를 드래그 중일 때
@@ -581,15 +582,25 @@ class GelView(CropToolMixin, QWidget):
                     best, best_distance = (lane, index), distance
         return best
 
+    def moved_bounds(self, lane, index, delta):
+        top, bottom = map(int, lane.peak_bounds[index])
+        lo, hi = self.vrange or (0, self._img_size[1]-1)
+        if index:
+            lo = max(lo, lane.peak_bounds[index-1][1]+1)
+        if index+1 < len(lane.peak_bounds):
+            hi = min(hi, lane.peak_bounds[index+1][0]-1)
+        delta = max(0, min(delta, hi-bottom)) if delta > 0 else min(0, max(delta, lo-top))
+        return int(top+delta), int(bottom+delta)
+
     def keyPressEvent(self, e):
         if self.band_editable and self.mode == 'view' and not e.isAutoRepeat():
-            if e.key() == Qt.Key_Escape and (self.adding_band or self._band_start):
+            if e.key() == Qt.Key_Escape and (self.band_tool or self._band_start):
                 self._band_start = None
                 self.bandEditCancelled.emit()
                 self.update()
                 return
             if (e.key() == Qt.Key_Delete and not e.modifiers() and self.show_overlay
-                    and self.selected_band and not self.adding_band and not self._band_start):
+                    and self.selected_band and not self.band_tool and not self._band_start):
                 self.bandExcludeRequested.emit()
                 return
         super().keyPressEvent(e)
@@ -599,7 +610,7 @@ class GelView(CropToolMixin, QWidget):
             return
         editing = self.band_editable and self.mode == 'view' and self.show_overlay
         if editing and e.button() == Qt.RightButton:
-            if self.adding_band or self._band_start:
+            if self.band_tool or self._band_start:
                 self._band_start = None
                 self.bandEditCancelled.emit()
                 self.update()
@@ -617,11 +628,23 @@ class GelView(CropToolMixin, QWidget):
             return
         if e.button() != Qt.LeftButton:
             return
-        if (self.adding_band or (editing and e.modifiers() == Qt.ShiftModifier)) and self._rect.contains(e.pos()):
+        if editing and self.band_tool in ('move','exclude'):
+            hit = self._band_hit(e.x(), e.y())
+            if hit:
+                lane, index = hit
+                self.selected_band = hit
+                if self.band_tool == 'exclude':
+                    self.bandExcludeRequested.emit()
+                elif lane.peak_bounds:
+                    self._band_start = (lane, int(self._wpos_to_img(e.x(), e.y())[1]), index)
+                    self._band_end = e.y()
+                self.update()
+            return
+        if (self.band_tool == 'add' or (editing and e.modifiers() == Qt.ShiftModifier)) and self._rect.contains(e.pos()):
             x, y = self._wpos_to_img(e.x(), e.y())
             lane = next((l for l in self.lanes if l.kind != 'hidden' and l.x1 <= int(x) <= l.x2), None)
             if lane is not None:
-                self._band_start = (lane, int(y))
+                self._band_start = (lane, int(y), None)
                 self._band_end = e.y()
                 self.update()
             return
@@ -774,12 +797,15 @@ class GelView(CropToolMixin, QWidget):
 
     def mouseReleaseEvent(self, e):
         if self._band_start is not None and e.button() == Qt.LeftButton:
-            lane, start = self._band_start
+            lane, start, index = self._band_start
             self._band_start = None
             self.update()
             if self.band_editable and self.mode == 'view':
                 end = int(self._wpos_to_img(e.x(), e.y())[1])
-                self.bandAdded.emit(lane, min(start, end), max(start, end))
+                if index is None:
+                    self.bandAdded.emit(lane, min(start, end), max(start, end))
+                else:
+                    self.bandMoved.emit(lane, index, end-start)
             return
         if self.mode == 'crop' and e.button() == Qt.LeftButton and self._pan_drag is None:
             self._crop_release(e)
@@ -905,6 +931,8 @@ class GelView(CropToolMixin, QWidget):
         if self._scaled_cache is None or self._scaled_cache[0] != key:
             self._scaled_cache = (key, self._pm.scaled(r.size(), Qt.KeepAspectRatio, mode))
         qp.drawPixmap(r, self._scaled_cache[1])
+        if hasattr(self, 'retouch'):
+            self.retouch.draw(qp, self)
 
         if self._refresh_alpha:
             color = QColor(CYAN); color.setAlpha(self._refresh_alpha)
@@ -912,7 +940,7 @@ class GelView(CropToolMixin, QWidget):
             qp.setBrush(Qt.NoBrush)
             qp.drawRect(r.adjusted(2, 2, -2, -2))
 
-        if self.show_guides and self.mode != 'crop':
+        if self.show_guides:
             self._draw_guides(qp, r)
 
         for lane in self.lanes:
@@ -1027,7 +1055,7 @@ class GelView(CropToolMixin, QWidget):
                         qp.drawText(name_rect.translated(1, 1), Qt.TextWordWrap | Qt.AlignHCenter | Qt.AlignTop, tag)
                         qp.setPen(QColor(CYAN if selected else INKT))
                     qp.drawText(name_rect, Qt.TextWordWrap | Qt.AlignHCenter | Qt.AlignTop, tag)
-                if lane.peaks is None:
+                if lane.peaks is None or getattr(getattr(self, 'marker_editor', None), 'lane', None) is lane:
                     continue
                 font_mw = QFont("DejaVu Sans Mono", 7, QFont.Bold)
                 qp.setFont(font_mw)
@@ -1121,12 +1149,19 @@ class GelView(CropToolMixin, QWidget):
                 qp.setPen(QColor(CYAN)); qp.drawText(chip, Qt.AlignCenter, names[i])
 
         qp.setPen(QPen(QColor(LINE), 1)); qp.setBrush(Qt.NoBrush); qp.drawRect(r)
+        if getattr(self, 'marker_editor', None) is not None:
+            self.marker_editor.draw(qp, self)
         if self._band_start is not None:
-            lane, y = self._band_start
+            lane, y, index = self._band_start
+            end_y = self._band_end
+            if index is not None:
+                delta = int(self._wpos_to_img(0, end_y)[1])-y
+                y, bottom = self.moved_bounds(lane, index, delta)
+                end_y = self._iy_to_wy(bottom)
             qp.setPen(QPen(QColor(CYAN), 2))
             qp.setBrush(QColor(0, 180, 255, 65))
             qp.drawRect(QRectF(QPointF(self._ix_to_wx(lane.x1), self._iy_to_wy(y)),
-                               QPointF(self._ix_to_wx(lane.x2), self._band_end)).normalized())
+                               QPointF(self._ix_to_wx(lane.x2), end_y)).normalized())
             qp.setBrush(Qt.NoBrush)
         if self.mode == 'lane' and self.selected_lane in self.lanes:
             self._draw_lane_edit_highlight(qp, r)

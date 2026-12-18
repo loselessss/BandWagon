@@ -171,11 +171,12 @@ class CropToolMixin:
         shade.addRect(QRectF(self._rect)); shade.addRect(box)
         painter.fillPath(shade, QColor(0, 0, 0, 155))
         painter.setBrush(Qt.NoBrush)
-        painter.setPen(QPen(QColor(255, 255, 255, 95), 1))
-        for fraction in (1 / 3, 2 / 3):
-            x, y = x1 + box.width() * fraction, y1 + box.height() * fraction
-            painter.drawLine(QPointF(x, y1), QPointF(x, y2))
-            painter.drawLine(QPointF(x1, y), QPointF(x2, y))
+        if self.show_guides:
+            painter.setPen(QPen(QColor(255, 255, 255, 95), 1))
+            for fraction in (1 / 3, 2 / 3):
+                x, y = x1 + box.width() * fraction, y1 + box.height() * fraction
+                painter.drawLine(QPointF(x, y1), QPointF(x, y2))
+                painter.drawLine(QPointF(x1, y), QPointF(x2, y))
         painter.setPen(QPen(QColor('white'), 1.5))
         painter.drawRect(box)
         painter.setPen(QPen(QColor('#202020'), 1))

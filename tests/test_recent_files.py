@@ -16,6 +16,44 @@ from bandwagon.fileio import _load_recent_files
 
 
 class RecentFilesTest(unittest.TestCase):
+    def test_preview_precedes_new_window_and_preserves_full_resolution(self):
+        path = self.directory / 'photo.png'
+        source = Image.new('RGB', (1103, 1001), (15, 29, 83))
+        source.putpixel((1102,1000), (255, 41, 7))
+        source.save(path)
+        with patch.object(self.win, '_show_open_preview', wraps=self.win._show_open_preview) as preview:
+            with patch.object(self.win, '_target_window', wraps=self.win._target_window) as target:
+                target.side_effect = lambda: self._new_window_after_preview(preview)
+                self.win._open_path_here_or_new_window(path)
+        opened = Analyzer._open_windows[-1]
+        try:
+            self.assertEqual(opened._orig.tobytes(), source.tobytes())
+            self.assertEqual(opened._display.tobytes(), source.tobytes())
+            self.assertEqual(opened._gray_orig.tobytes(), source.convert('L').tobytes())
+            self.assertEqual(opened.gel._pm.toImage().pixelColor(1102,1000).getRgb()[:3], (255,41,7))
+            self.assertEqual(self.win._orig.size, (100,80))
+            self.assertEqual(_load_recent_files(), [str(path)])
+            snapshot = opened._project_state_snapshot()
+            opened._img_hash_cache = (None,None)
+            self.assertEqual(snapshot, opened._project_state_snapshot())
+        finally:
+            opened.close()
+
+    def _new_window_after_preview(self, preview):
+        preview.assert_called_once()
+        return Analyzer._target_window(self.win)
+
+    def test_failed_open_keeps_existing_window(self):
+        path = self.directory / 'bad.bandwagon'
+        path.write_bytes(b'invalid')
+        with patch.object(self.win, '_warn') as warn, patch.object(self.win, '_target_window') as target:
+            self.win._open_path_here_or_new_window(path)
+            warn.assert_called_once()
+            target.assert_not_called()
+        self.assertFalse(self.win._opening_file)
+        self.assertEqual(_load_recent_files(), [])
+        self.assertEqual(self.win._orig.size, (100,80))
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])

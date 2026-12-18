@@ -8,6 +8,9 @@ from . import fluent
 class StyleMixin:
     def _apply_palette(self):
         app = QApplication.instance()
+        # Reapplying the application stylesheet repolishes every open window.
+        if getattr(app, '_bandwagon_styled', False):
+            return
         palette = app.palette()
         for role, color in ((QPalette.Window, INK1), (QPalette.WindowText, INKT),
                             (QPalette.Base, INK0), (QPalette.AlternateBase, INK2),
@@ -25,6 +28,7 @@ class StyleMixin:
         app.setStyleSheet(fluent.stylesheet())
         from .fluent_icons import install_icons
         install_icons(app)
+        app._bandwagon_styled = True
 
     def _menubar_css(self): return fluent.menu()
     def _tabs_css(self): return fluent.tabs()

@@ -54,13 +54,6 @@ class GeometryMixin:
         page = self._new_page(); v = QVBoxLayout(page); v.setContentsMargins(10, 10, 10, 10); v.setSpacing(8)
         geometry_page = page
 
-        self.chk_guides = QCheckBox(tr("chk_show_guides"))
-        self.chk_guides.setChecked(True)
-        self.chk_guides.setStyleSheet(f"color:{MUTE};font-size:10px;" + self._checkbox_css())
-        self.chk_guides.setToolTip(tr("chk_show_guides_tip"))
-        self.chk_guides.toggled.connect(self._on_guides_toggled)
-        v.addWidget(self.chk_guides)
-
         # ===== 기하 보정 =====
         self.geometry_heading = self._section_label(tr("section_geometry"))
         v.addWidget(self.geometry_heading)
@@ -292,6 +285,9 @@ class GeometryMixin:
         bc = QPushButton(tr("btn_reset_curve")); bc.clicked.connect(self._reset_curve); bc.setStyleSheet(self._btn_css())
         ba = QPushButton(tr("btn_reset_adjust_all")); ba.clicked.connect(self._reset_adjust); ba.setStyleSheet(self._btn_css())
         cv.addWidget(bc); cv.addWidget(ba)
+        from .retouch import RetouchPanel
+        self.retouch = RetouchPanel(self)
+        v.addWidget(self.retouch)
         note = QLabel(tr("adjust_display_only_note"))
         note.setStyleSheet(f"color:{MUTE};font-size:10px;"); note.setWordWrap(True)
         v.addWidget(note)
@@ -316,6 +312,7 @@ class GeometryMixin:
             'rotate': (0, rot), 'flip': (0, flip), 'crop': (0, crop),
             'bow': (0, bow), 'shear': (0, shear),
             'brightness': (1, brightness), 'curve': (1, curve_group),
+            'repair': (1, self.retouch),
         }
         self.correction_tabs.tabBar().hide()
         self._show_correct_tool('rotate')
@@ -335,7 +332,6 @@ class GeometryMixin:
         for key, (_, widget) in self.correct_tools.items():
             widget.setVisible(key in visible)
         self.correction_tabs.setCurrentIndex(index)
-        self.chk_guides.setVisible(index == 0)
 
     def _apply_crop_or_perspective(self):
         if self.gel.mode == 'corner': self._manual_warp()
@@ -401,17 +397,8 @@ class GeometryMixin:
     def _hist_for(self, ch):
         if self._orig is None:
             return None
-        h = np.zeros(256, dtype=np.int64)
-        for top in range(0, self._orig.height, 128):
-            arr = np.asarray(self._orig.crop((0, top, self._orig.width,
-                                            min(top + 128, self._orig.height))))
-            if ch == "RGB":
-                flat = (arr.sum(axis=2, dtype=np.uint16) // 3).astype(np.uint8)
-            else:
-                flat = arr[:, :, ("Red", "Green", "Blue").index(ch)]
-            h += np.bincount(flat.ravel(), minlength=256)
-        mx = h.max()
-        return h.astype(float) / mx if mx else h.astype(float)
+        from .imaging import image_histogram
+        return image_histogram(self._orig, ch)
 
     def _apply_color_pipeline(self, base_img):
         """base_img(PIL RGB)에 현재 밝기/대비/톤커브를 적용한 새 PIL 이미지를
@@ -450,6 +437,9 @@ class GeometryMixin:
         else:
             self._color_preview_base = None   # 확정했으니 축소 캐시 폐기
             out = self._apply_color_pipeline(self._orig)
+            if self.retouch.edits:
+                from .retouch import restore
+                out = restore(out, self.retouch.edits)
             self._display = out
         self.gel.set_image(pil_to_pixmap(out), self._orig.size)
         self.status.showMessage(
@@ -950,6 +940,8 @@ class GeometryMixin:
                 # 합쳐질 때 document 기준의 세로 분석 범위도 전체로 돌린다.
                 self._document_pristine = copy.deepcopy(self._document_pristine)
                 self._document_pristine.setdefault("analysis_params", {})["vrange"] = None
+                if oldest_op != 'invert_colors':
+                    self._document_pristine['retouch'] = []
         # document 상태는 사용자가 방금 위젯에서 이미 적용한 값이다. 여기서
         # 곧바로 재생해 memo_edit.setPlainText()까지 다시 하면 타이핑할 때
         # 커서/선택이 매 글자마다 초기화된다. 픽셀·레인·색보정 연산만 즉시
@@ -1034,6 +1026,8 @@ class GeometryMixin:
                 document_snapshot = copy.deepcopy(effective)
                 document_snapshot.setdefault("analysis_params", {})["vrange"] = None
                 document_snapshot['analysis_params']['lane_xrange'] = None
+                if op_name != 'invert_colors':
+                    document_snapshot['retouch'] = []
             if op_name == "fine_rotate":
                 last_rot = params
             elif op_name == "bow_correct":
@@ -1124,6 +1118,7 @@ class GeometryMixin:
             "channel": self._ch,
             "memo": self.memo_edit.toPlainText(),
             "band_display_style": self._band_display_style,
+            "retouch": self.retouch.edits,
             "mw_extrapolate": self.chk_mw_extrapolate.isChecked(),
             "analysis_params": {
                 "band_sensitivity": self.sp_prom.value(),
@@ -1193,7 +1188,7 @@ class GeometryMixin:
         self._document_commit_timer.stop()
         self._record_op("document", self._current_document_snapshot())
 
-    def _apply_document_snapshot(self, snapshot):
+    def _apply_document_snapshot(self, snapshot, *, histogram=None):
         """되돌리기 위치의 채널·메모·분석 관련 위젯 상태를 복원한다."""
         if not hasattr(self, "memo_edit"):
             return
@@ -1204,6 +1199,7 @@ class GeometryMixin:
         previous_suspended = self._history_suspended
         self._history_suspended = True
         try:
+            self.retouch.load(snapshot.get('retouch', []))
             channel = snapshot.get("channel", "RGB")
             if channel not in self.curves:
                 channel = "RGB"
@@ -1251,7 +1247,7 @@ class GeometryMixin:
             self._history_suspended = previous_suspended
         self._update_vrange_label()
         self._update_lane_xrange_preview()
-        self.curve.set_histogram(self._hist_for(self._ch))
+        self.curve.set_histogram(self._hist_for(self._ch) if histogram is None else histogram)
         self.gel.update()
 
     def _apply_adjust_snapshot(self, snapshot):
@@ -1404,24 +1400,13 @@ class GeometryMixin:
             self.btn_vrange.blockSignals(True); self.btn_vrange.setChecked(False); self.btn_vrange.blockSignals(False)
             self.btn_vrange.setText(tr("btn_vrange_mode_off"))
         self.gel.set_mode("view")
-        # 기하 보정 하위 탭에서만 격자/중앙선을 보여준다.
-        self.gel.show_guides = self._guides_enabled and self._geometry_tab_active()
         self.gel.update()
 
         self._sync_ribbon_from_tab(i)
 
     def _on_guides_toggled(self, on):
-        """캔버스 위 격자+중앙 십자선 가이드 체크박스. 지금 탭이 보정 탭이
-        아니면 어차피 _on_tab_changed가 곧 다시 판단하지만, 보정 탭에
-        머문 채로 체크박스만 눌렀을 때도 바로 반영되도록 여기서 직접
-        갱신한다."""
-        self._guides_enabled = on
-        self.gel.show_guides = on and self._geometry_tab_active()
+        self.gel.show_guides = on
         self.gel.update()
-
-    def _geometry_tab_active(self):
-        return (self.tabs.currentWidget() is self.correction_tabs
-                and self.correction_tabs.currentIndex() == 0)
 
     def _set_exclusive_mode(self, which: str, on: bool):
         """레인 수동 조정 / 코너 지정 / 자르기 / 세로 범위 지정 중 하나만
@@ -1502,6 +1487,7 @@ class GeometryMixin:
         self.zoom_label.setText(f"{round(zoom * 100)}%")
 
     def _on_overlay_toggled(self, on):
+        self._cancel_band_tool()
         self.gel.show_overlay = on
         self.gel.update()
 

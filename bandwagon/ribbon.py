@@ -71,7 +71,8 @@ class RibbonMixin:
             ('workflow_prepare', [setting(k, label, sym) for k,label,sym in (
                 ('rotate','tool_orientation','rotate'),('crop','tool_crop','crop'),
                 ('bow','tool_shape','curve'),('brightness','tool_brightness','adjust'),('curve','tool_curve','curve'))]
-                + [action('invert','tool_invert','color',self._invert_ribbon_colors)]),
+                + [action('invert','tool_invert','color',self._invert_ribbon_colors),
+                   setting('repair','tool_repair','adjust')]),
             ('workflow_lanes', [setting(k, 'tool_lane_adjust' if k == 'manual_lanes' else 'tool_'+k, sym) for k,sym in (
                 ('range','crop'),('manual_lanes','lanes'),('lane_list','memo'))]),
             ('workflow_analysis', [setting('marker','workflow_marker','analysis'),
@@ -191,11 +192,11 @@ class RibbonMixin:
         editable = reviewed and not getattr(self, '_analysis_stale', False)
         self.btn_detect_bands.setText(tr('reanalyze' if reviewed else 'btn_run_analysis'))
         self.btn_add_band.setEnabled(editable)
+        self.btn_move_band.setEnabled(fresh)
         self.btn_exclude_band.setEnabled(fresh)
         self.gel.band_editable = self._active_tool == 'marker' and editable
         if not self.gel.band_editable:
-            self.gel._band_start = None
-            self.btn_add_band.setChecked(False)
+            self._cancel_band_tool()
         calibrated = fresh and any(lane.kind == 'marker' and
             sum(value is not None and value > 0 for value in lane.mw) >= 2 for lane in self.lanes)
         tool = self._active_tool
@@ -374,6 +375,10 @@ class RibbonMixin:
         self._switching_tool = True
         try:
             selected = self.gel.selected_lane
+            if self._active_tool == 'repair' and name != 'repair':
+                self.retouch.reset_pointer()
+                self.gel.update()
+            self._close_marker_editor()
             self._active_tool = name
             if name != 'manual_lanes': self._return_from_lane_edit = False
             if name == 'memo':

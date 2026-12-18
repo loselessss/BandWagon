@@ -178,24 +178,28 @@ class GelInteractionsTest(unittest.TestCase):
             QTest.qWait(10)
         self.fail(f"Lane {row} name editor did not receive focus")
 
-    def test_guide_control_lives_on_adjust_tab(self):
+    def test_preview_guides_and_overlay_are_independent_across_tools(self):
         win = Analyzer()
         try:
-            self.assertIs(win.chk_guides.parentWidget(), win.correction_tabs.widget(0).widget())
-            self.assertFalse(win.gel.show_guides)
+            self.assertIs(win.chk_guides.parentWidget(), win.chk_overlay.parentWidget())
+            win.chk_overlay.setChecked(False)
             win._select_ribbon_tool('rotate')
             self.assertTrue(win.gel.show_guides)
             win._select_ribbon_tool('curve')
-            self.assertFalse(win.gel.show_guides)
+            self.assertTrue(win.gel.show_guides)
             self.assertFalse(win.bow_spin.isVisibleTo(win.correction_tabs))
             self.assertTrue(win.curve.isVisibleTo(win.correction_tabs))
-            win._select_ribbon_tool('rotate')
-            self.assertTrue(win.gel.show_guides)
-            win.tabs.setCurrentWidget(win.analysis_tab)
-            self.assertFalse(win.gel.show_guides)
-            win.tabs.setCurrentIndex(0)
+            tools = ('crop','lane_list','marker','results','quant','files')
+            for tool in tools:
+                win._select_ribbon_tool(tool)
+                self.assertTrue(win.gel.show_guides)
+                self.assertFalse(win.gel.show_overlay)
             win.chk_guides.setChecked(False)
-            self.assertFalse(win.gel.show_guides)
+            win.chk_overlay.setChecked(True)
+            for tool in reversed(tools):
+                win._select_ribbon_tool(tool)
+                self.assertFalse(win.gel.show_guides)
+                self.assertTrue(win.gel.show_overlay)
         finally:
             win.close()
 

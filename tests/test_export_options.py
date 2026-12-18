@@ -116,11 +116,26 @@ class ExportOptionsTest(unittest.TestCase):
             win.show(); win.activateWindow(); self.app.processEvents()
             def press_copy():
                 dialog = QApplication.activeModalWidget()
+                if not isinstance(dialog, ExportDialog):
+                    return
+                timer.stop()
                 dialog.checks['photo'].setFocus()
                 QTest.keyClick(dialog.checks['photo'], Qt.Key_C, Qt.ControlModifier)
-            with patch('bandwagon.fileio.copy_pil_image_to_clipboard') as copy:
-                QTimer.singleShot(100, press_copy)
-                win.copy_image()
+            # Isolate saved export options and never strand CI in the modal loop.
+            timer = QTimer(win)
+            timer.timeout.connect(press_copy)
+            watchdog = QTimer(win)
+            watchdog.setSingleShot(True)
+            watchdog.timeout.connect(lambda: QApplication.activeModalWidget() and QApplication.activeModalWidget().reject())
+            with patch.object(win, '_layout_settings', self.settings), \
+                    patch('bandwagon.fileio.copy_pil_image_to_clipboard') as copy:
+                timer.start(100)
+                watchdog.start(5000)
+                try:
+                    win.copy_image()
+                finally:
+                    timer.stop()
+                    watchdog.stop()
                 copy.assert_called_once()
             self.assertEqual(win.status.currentMessage(), tr('status_copied_to_clipboard'))
         finally:
