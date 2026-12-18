@@ -16,15 +16,12 @@ from bandwagon.fileio import _load_recent_files
 
 
 class RecentFilesTest(unittest.TestCase):
-    def test_preview_precedes_new_window_and_preserves_full_resolution(self):
+    def test_new_window_preserves_full_resolution(self):
         path = self.directory / 'photo.png'
         source = Image.new('RGB', (1103, 1001), (15, 29, 83))
         source.putpixel((1102,1000), (255, 41, 7))
         source.save(path)
-        with patch.object(self.win, '_show_open_preview', wraps=self.win._show_open_preview) as preview:
-            with patch.object(self.win, '_target_window', wraps=self.win._target_window) as target:
-                target.side_effect = lambda: self._new_window_after_preview(preview)
-                self.win._open_path_here_or_new_window(path)
+        self.win._open_path_here_or_new_window(path)
         opened = Analyzer._open_windows[-1]
         try:
             self.assertEqual(opened._orig.tobytes(), source.tobytes())
@@ -39,9 +36,41 @@ class RecentFilesTest(unittest.TestCase):
         finally:
             opened.close()
 
-    def _new_window_after_preview(self, preview):
-        preview.assert_called_once()
-        return Analyzer._target_window(self.win)
+    def test_temp_paths_filtered_from_history_and_home(self):
+        import json
+        temp = self.directory / 'Temp'
+        temp.mkdir()
+        hidden = str(temp / 'hidden.png')
+        path = self.directory / 'visible.png'
+        self.win._orig.save(path)
+        history = self.directory / 'recent.json'
+        history.write_text(json.dumps([hidden, str(path)]))
+        with patch('bandwagon.fileio.tempfile.gettempdir', return_value=str(temp)), \
+                patch.dict(os.environ, TEMP=str(temp), TMP=str(temp)):
+            self.win._add_recent_file(hidden)
+            self.assertEqual(_load_recent_files(), [str(path)])
+            blank = Analyzer()
+            try:
+                blank.show()
+                self.app.processEvents()
+                self.assertEqual(list(blank.start_page.cards), [str(path)])
+                blank.start_page.cards[str(path)][0].parentWidget().click()
+                self.assertFalse(blank.start_page.isVisible())
+                self.assertTrue(blank._main_splitter.isVisible())
+            finally:
+                blank.close()
+
+
+    def test_home_preserves_editing_stage(self):
+        self.win.show()
+        self.win._select_ribbon_tool('manual_lanes')
+        before = self.win._capture_workflow()
+        self.win.ribbon.setCurrentIndex(0)
+        self.assertTrue(self.win.start_page.isVisible())
+        self.assertEqual(self.win._capture_workflow(), before)
+        self.win.home_strip.buttons['resume'].click()
+        self.assertTrue(self.win._main_splitter.isVisible())
+        self.assertEqual(self.win._capture_workflow(), before)
 
     def test_failed_open_keeps_existing_window(self):
         path = self.directory / 'bad.bandwagon'
@@ -59,7 +88,7 @@ class RecentFilesTest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        directory = self.enterContext(tempfile.TemporaryDirectory())
+        directory = self.enterContext(tempfile.TemporaryDirectory(dir=Path.cwd()))
         self.directory = Path(directory).resolve()
         self.enterContext(patch('bandwagon.fileio._RECENT_FILES_PATH',
                                 self.directory / 'recent.json'))

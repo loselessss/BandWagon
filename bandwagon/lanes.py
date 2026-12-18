@@ -748,7 +748,7 @@ class LanesMixin:
             return
         combo.setCurrentIndex(1)
         self._set_lane_kind(self.lanes[row], 1, combo)
-        if self.lanes[row].kind == 'marker' and self.ribbon.currentIndex() != 2:
+        if self.lanes[row].kind == 'marker' and self.ribbon.current_stage() != 2:
             self._prepared_marker_pending = False
 
     def _build_tab_analysis(self):

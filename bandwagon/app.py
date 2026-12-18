@@ -313,6 +313,9 @@ class Analyzer(RibbonMixin, StyleMixin, GeometryMixin, LanesMixin, FileIOMixin, 
         root = QVBoxLayout(central); root.setContentsMargins(8, 8, 8, 8); root.setSpacing(6)
         split = QSplitter(Qt.Horizontal); root.addWidget(split, 1)
         self._main_splitter = split
+        from .start_page import StartPage
+        self.start_page = StartPage(self)
+        root.addWidget(self.start_page, 1)
         self._layout_settings = QSettings(
             QSettings.IniFormat, QSettings.UserScope, "BandWagon", "BandWagon")
         split.setChildrenCollapsible(False)

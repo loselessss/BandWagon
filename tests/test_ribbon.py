@@ -96,11 +96,12 @@ class RibbonTest(unittest.TestCase):
                 finally:
                     win.close()
 
-    def test_new_window_starts_on_file_management(self):
+    def test_new_window_starts_on_home(self):
         win = Analyzer()
         try:
             self.assertEqual(win.ribbon.currentIndex(), 0)
-            self.assertEqual(win.ribbon.tabText(0), '0  ' + tr('workflow_files'))
+            self.assertEqual(win.ribbon.tabText(0), tr('home_tab'))
+            self.assertEqual(win.ribbon.tabText(1), '0  ' + tr('workflow_files'))
             self.assertFalse({'open','paste','copy'} & set(win.ribbon_strips[1].buttons))
             self.assertIs(win.quick_buttons['file'].menu(), win.m_file)
             self.assertFalse(win.workflow_next.isEnabled())
@@ -179,7 +180,7 @@ class RibbonTest(unittest.TestCase):
             self.assertIn(win.memo_action, win.m_file.actions())
             self.assertFalse(win.memo_action.icon().isNull())
             win.memo_action.trigger()
-            self.assertEqual(win.ribbon.currentIndex(), 0)
+            self.assertEqual(win.ribbon.current_stage(), 0)
             self.assertEqual(win._active_tool, 'memo')
             self.assertEqual(win.tabs.currentIndex(), 4)
             self.assertTrue(win.memo_edit.isVisibleTo(win.tabs))
@@ -216,7 +217,7 @@ class RibbonTest(unittest.TestCase):
         try:
             win._select_ribbon_tool('lane_list')
             win._select_ribbon_tool('results')
-            self.assertEqual(win.ribbon.currentIndex(), 3)
+            self.assertEqual(win.ribbon.current_stage(), 3)
             win.tabs.setCurrentIndex(1)
             self.assertEqual(win._active_tool, 'lane_list')
             self.assertEqual(win.tabs.currentIndex(), 1)
@@ -224,10 +225,10 @@ class RibbonTest(unittest.TestCase):
             self.assertEqual(win._active_tool, 'results')
             win.ribbon_strips[3].buttons['quant'].click()
             self.assertEqual(win.tabs.currentIndex(), 3)
-            win.ribbon.setCurrentIndex(1)
-            win.ribbon.setCurrentIndex(3)
+            win.ribbon.set_stage(1)
+            win.ribbon.set_stage(3)
             self.assertEqual(win._active_tool, 'quant')
-            self.assertEqual(win.ribbon.currentIndex(), 3)
+            self.assertEqual(win.ribbon.current_stage(), 3)
             self.assertIn(win.m_western.menuAction(), win.m_file.actions())
             self.assertIn('undo', win.quick_buttons)
         finally:
@@ -277,11 +278,11 @@ class RibbonTest(unittest.TestCase):
         win = Analyzer()
         try:
             win.show(); self.app.processEvents()
-            self.assertEqual(win.ribbon.count(), 4)
+            self.assertEqual(win.ribbon.count(), 5)
             for index in range(win.ribbon.count()):
                 with self.subTest(category=win.ribbon.tabText(index)):
                     self.assertFalse(win.ribbon.tabIcon(index).isNull())
-            win.ribbon.setCurrentIndex(0); self.app.processEvents()
+            win.ribbon.set_stage(0); self.app.processEvents()
             for name, button in win.quick_buttons.items():
                 with self.subTest(command=name):
                     self.assertFalse(button.icon().isNull())
@@ -381,7 +382,7 @@ class RibbonTest(unittest.TestCase):
             win._select_ribbon_tool('marker')
             actions[0].click(); self.app.processEvents()
             self.assertEqual(win._active_tool, 'marker')
-            self.assertEqual(win.ribbon.currentIndex(), 3)
+            self.assertEqual(win.ribbon.current_stage(), 3)
             self.assertFalse(win.result_table.isVisible())
             self.assertFalse(hasattr(win, 'btn_reference_lanes'))
             self.assertTrue(win.gel.isVisible())

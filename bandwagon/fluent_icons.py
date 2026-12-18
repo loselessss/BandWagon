@@ -10,7 +10,11 @@ def icon(name, color='#f3f3f3'):
     p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing); p.scale(2, 2)
     p.setPen(QPen(QColor(color), 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
     path = QPainterPath()
-    if name == 'open':
+    if name == 'home':
+        path.moveTo(2, 11); path.lineTo(12, 3); path.lineTo(22, 11)
+        path.moveTo(5, 9); path.lineTo(5, 21); path.lineTo(10, 21); path.lineTo(10, 14)
+        path.lineTo(14, 14); path.lineTo(14, 21); path.lineTo(19, 21); path.lineTo(19, 9)
+    elif name == 'open':
         path.moveTo(3, 19); path.lineTo(3, 5); path.lineTo(10, 5); path.lineTo(12, 8); path.lineTo(21, 8); path.lineTo(18, 19); path.closeSubpath()
         path.moveTo(4, 11); path.lineTo(20, 11)
     elif name == 'save':

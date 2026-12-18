@@ -63,9 +63,9 @@ Microsoft Store의 설치·업데이트·계정 등 스토어 서비스에서 Mi
 
 - 직접 저장한 이미지·프로젝트·CSV는 사용자가 선택한 폴더에 사용자가 삭제할 때까지 남습니다.
   앱 제거가 별도로 저장한 자료까지 삭제한다는 뜻은 아닙니다.
-- 최근 파일·마커·언어는 사용자 홈 폴더의 `.bandwagon_recent.json`, `.bandwagon_markers.json`,
+- 최근 파일·마커·언어는 사용자 홈 폴더의 `.bandwagon_recent.json`, `.bandwagon_recent.pins.json`, `.bandwagon_markers.json`,
   `.bandwagon_lang.json` 등에, 다른 설정은 Windows 사용자 설정 폴더에 보관합니다.
-  앱의 최근 파일 목록 지우기는 목록만 지우며 원본 파일을 삭제하지 않습니다.
+  앱의 최근 파일 목록 지우기는 목록과 고정 기록만 지우며 원본 파일을 삭제하지 않습니다.
 - 복구 사본은 보통 `%LOCALAPPDATA%\BandWagon\recovery` 아래에 보관합니다.
   해당 작업의 정상 저장·종료 시 삭제를 시도합니다. 비정상 종료 후 남은 사본은 복구 안내에서
   삭제하거나 앱을 닫은 뒤 직접 삭제할 수 있습니다.
@@ -163,9 +163,9 @@ The page includes no additional advertising or tracking scripts; GitHub's policy
 
 - Saved images, projects and CSV files remain in your chosen folders until you delete them.
   Uninstalling does not imply deletion of separately saved materials.
-- Recent files, markers and language preferences use files including `.bandwagon_recent.json`,
+- Recent files, markers and language preferences use files including `.bandwagon_recent.json`, `.bandwagon_recent.pins.json`,
   `.bandwagon_markers.json` and `.bandwagon_lang.json` in your user home folder. Other preferences
-  use Windows user-settings storage. Clearing Recent Files deletes the list, not the original files.
+  use Windows user-settings storage. Clearing Recent Files deletes the list and pins, not the original files.
 - Recovery copies are normally under `%LOCALAPPDATA%\BandWagon\recovery`. The app attempts to
   remove a session's copy after normal saving/closing. Copies left after a crash can be removed
   through the recovery prompt or manually after closing the app.

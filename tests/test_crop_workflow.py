@@ -54,10 +54,10 @@ class CropWorkflowTest(unittest.TestCase):
 
     def test_paste_selects_rotation_in_ribbon_and_settings_from_other_tools(self):
         self.win._select_ribbon_tool('manual_lanes')
-        self.win.ribbon.setCurrentIndex(0)
+        self.win.ribbon.set_stage(0)
         with patch.object(self.win, '_read_clipboard_image', return_value=self.source.copy()):
             self.win.ribbon_strips[0].buttons['paste'].click()
-        self.assertEqual(self.win.ribbon.currentIndex(), 1)
+        self.assertEqual(self.win.ribbon.current_stage(), 1)
         self.assertEqual(self.win._active_tool, 'rotate')
         self.assertTrue(self.win.ribbon_strips[1].buttons['rotate'].isChecked())
         self.assertEqual(self.win.settings_title.text(), tr('tool_orientation'))

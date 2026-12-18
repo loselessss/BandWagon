@@ -49,9 +49,18 @@ class ToolStrip(QWidget):
             self.scroll.ensureWidgetVisible(self.buttons[key], 8, 0)
 
 
+class WorkflowRibbon(QTabWidget):
+    """Tab zero is Home, not a numbered project stage."""
+    def current_stage(self):
+        return self.currentIndex() - 1 if self.currentIndex() else self.last_stage
+
+    def set_stage(self, stage):
+        self.setCurrentIndex(stage + 1)
+
+
 class RibbonMixin:
     def _build_ribbon(self):
-        self.ribbon = QTabWidget(); self.ribbon.setFixedHeight(84)
+        self.ribbon = WorkflowRibbon(); self.ribbon.setFixedHeight(84)
         self.ribbon.setUsesScrollButtons(False); self.ribbon.setElideMode(Qt.ElideRight)
         self.ribbon.setStyleSheet(self._tabs_css() + 'QTabBar::tab{padding:8px 12px;}')
         self.ribbon_strips = []; self.ribbon_tools = {}
@@ -61,6 +70,16 @@ class RibbonMixin:
         def action(key, label, symbol, fn): return (key, label, symbol, fn, False)
         def setting(key, label, symbol):
             return (key, label, symbol, lambda: self._select_ribbon_tool(key), True)
+        self.ribbon.last_stage = 0
+        self.home_strip = ToolStrip([
+            action('open', 'dlg_open_title', 'open', self.open_anything),
+            action('paste', 'toolbar_paste', 'paste', self.paste_image),
+            action('new', 'menu_new_window', 'copy', self.new_window),
+            action('clear', 'menu_recent_clear', 'delete', self._clear_recent_files),
+            action('resume', 'home_resume', 'undo', lambda: self.ribbon.set_stage(self.ribbon.last_stage)),
+        ])
+        self.ribbon.addTab(self.home_strip, icon('home'), tr('home_tab'))
+        self.ribbon.setTabToolTip(0, tr('workflow_empty_hint'))
         pages = [
             ('workflow_files', [action('open','dlg_open_title','open',self.open_anything),
                 action('paste','toolbar_paste','paste',self.paste_image),
@@ -88,8 +107,8 @@ class RibbonMixin:
         }
         for index, (title, commands) in enumerate(pages):
             strip = ToolStrip(commands); self.ribbon.addTab(strip, f'{index}  {tr(title)}'); self.ribbon_strips.append(strip)
-            self.ribbon.setTabIcon(index, icon(category_icons[index]))
-            self.ribbon.setTabToolTip(index, tr(('workflow_file_tip','workflow_prepare_hint',
+            self.ribbon.setTabIcon(index + 1, icon(category_icons[index]))
+            self.ribbon.setTabToolTip(index + 1, tr(('workflow_file_tip','workflow_prepare_hint',
                                                 'workflow_lanes_hint','workflow_marker_hint')[index]))
             for key, _, _, _, selectable in commands:
                 if selectable: self.ribbon_tools[key] = (index, strip.buttons[key])
@@ -158,6 +177,7 @@ class RibbonMixin:
         self.ribbon.tabBarClicked.connect(self._on_workflow_tab_clicked)
         self.ribbon_tools['files'] = (0, None)
         self._select_ribbon_tool('files')
+        self.ribbon.setCurrentIndex(0)
         self.btn_undo.changed.connect(self._sync_ribbon_history)
         self.btn_redo.changed.connect(self._sync_ribbon_history)
         self._sync_ribbon_history()
@@ -184,8 +204,12 @@ class RibbonMixin:
         if not hasattr(self, 'ribbon') or not hasattr(self, 'workflow_next'): return
         self._update_marker_review()
         self._update_lane_xrange_preview()
-        stage = self.ribbon.currentIndex()
+        stage = self.ribbon.current_stage()
         image = self._orig is not None
+        home = self.ribbon.currentIndex() == 0
+        self.home_strip.buttons['resume'].setVisible(image)
+        self._main_splitter.setVisible(not home)
+        self.start_page.setVisible(home)
         detected = any(lane.kind != 'hidden' and lane.peaks is not None and len(lane.peaks) for lane in self.lanes)
         fresh = detected and not getattr(self, '_analysis_stale', False)
         reviewed = any(l.peaks is not None for l in self.lanes)
@@ -266,7 +290,7 @@ class RibbonMixin:
     def _workflow_advance(self):
         self._update_workflow_state()
         if not self.workflow_next.isEnabled(): return
-        stage = self.ribbon.currentIndex()
+        stage = self.ribbon.current_stage()
         if stage == 2 and getattr(self, '_return_from_lane_edit', False):
             lane = self.gel.selected_lane
             if self._analysis_stale:
@@ -283,14 +307,14 @@ class RibbonMixin:
         if next_tool: self._select_ribbon_tool(next_tool)
         elif stage == 1: self._select_ribbon_tool('range')
         elif stage == 3: self.copy_image()
-        else: self.ribbon.setCurrentIndex(stage + 1)
+        else: self.ribbon.set_stage(stage + 1)
 
     def _workflow_go_back(self):
         previous = {'rotate': 'files', 'range': 'rotate', 'manual_lanes': 'range',
                     'lane_list': 'manual_lanes', 'marker': 'lane_list',
                     'results': 'marker', 'quant': 'results'}.get(self._active_tool)
         if previous: self._select_ribbon_tool(previous)
-        else: self.ribbon.setCurrentIndex(max(0, self.ribbon.currentIndex()-1))
+        else: self.ribbon.set_stage(max(0, self.ribbon.current_stage()-1))
 
     def _run_band_detection(self):
         self._finish_tool_preview()
@@ -307,11 +331,18 @@ class RibbonMixin:
 
     def _on_ribbon_category(self, index):
         if self._switching_tool: return
-        self._select_ribbon_tool(self._ribbon_last[index])
+        if not index:
+            self._update_workflow_state()
+            return
+        if index - 1 == self.ribbon.last_stage and self.start_page.isVisible():
+            self._update_workflow_state()
+            return
+        self.ribbon.last_stage = index - 1
+        self._select_ribbon_tool(self._ribbon_last[index - 1])
 
     def _on_workflow_tab_clicked(self, index):
-        if self._active_tool == 'memo' and index == self.ribbon.currentIndex():
-            self._select_ribbon_tool(self._ribbon_last[index])
+        if index and self._active_tool == 'memo' and index == self.ribbon.currentIndex():
+            self._select_ribbon_tool(self._ribbon_last[index - 1])
 
     def _confirm_tool_change(self, for_output=False):
         editor = getattr(self, '_inline_curve', None)
@@ -367,7 +398,7 @@ class RibbonMixin:
             if not self._confirm_tool_change():
                 category = (getattr(self, '_memo_stage', 0) if self._active_tool == 'memo'
                             else self.ribbon_tools[self._active_tool][0])
-                self.ribbon.blockSignals(True); self.ribbon.setCurrentIndex(category); self.ribbon.blockSignals(False)
+                self.ribbon.blockSignals(True); self.ribbon.last_stage = category; self.ribbon.set_stage(category); self.ribbon.blockSignals(False)
                 self.ribbon_strips[category].select(self._active_tool)
                 self._update_workflow_state()
                 return
@@ -382,12 +413,12 @@ class RibbonMixin:
             self._active_tool = name
             if name != 'manual_lanes': self._return_from_lane_edit = False
             if name == 'memo':
-                self._memo_stage = self.ribbon.currentIndex()
+                self._memo_stage = self.ribbon.current_stage()
                 category = self._memo_stage
             else:
                 category, _ = self.ribbon_tools[name]
                 self._ribbon_last[category] = name
-            self.ribbon.setCurrentIndex(category)
+            self.ribbon.last_stage = category; self.ribbon.set_stage(category)
             self.ribbon_strips[category].select(name)
             self.memo_action.setChecked(name == 'memo')
             if name == 'memo':

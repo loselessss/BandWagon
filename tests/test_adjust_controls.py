@@ -58,7 +58,7 @@ class AdjustControlsTest(unittest.TestCase):
 
     def click(self, key):
         if key == "btn_invert_colors":
-            self.win.ribbon.setCurrentIndex(1)
+            self.win.ribbon.set_stage(1)
             button = self.win.ribbon_strips[1].buttons['invert']
             self.win.ribbon_strips[1].scroll.ensureWidgetVisible(button)
         else:
@@ -284,11 +284,11 @@ class AdjustControlsTest(unittest.TestCase):
         self.win._inline_curve.points[2] = (900, 300)
         editor = self.win._inline_curve
         with patch.object(self.win, '_confirm_tool_change', side_effect=lambda: (editor.apply() or True)):
-            self.win.ribbon.setCurrentIndex(2)
+            self.win.ribbon.set_stage(2)
         self.assertIsNone(self.win._inline_curve)
         self.assertEqual(self.win._edit_ops[-1][0], 'reference_bow')
-        self.assertEqual(self.win.ribbon.currentIndex(), 2)
-        self.win.ribbon.setCurrentIndex(1)
+        self.assertEqual(self.win.ribbon.current_stage(), 2)
+        self.win.ribbon.set_stage(1)
         self.assertEqual(self.win._active_tool, 'bow')
 
     def test_copy_shortcut_path_uses_committed_full_resolution_preview(self):

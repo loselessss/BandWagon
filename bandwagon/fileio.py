@@ -23,21 +23,45 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageGrab
 from PyQt5.QtGui import QImage
-from PyQt5.QtCore import Qt, QEventLoop
-from PyQt5.QtWidgets import QLabel, QVBoxLayout
 from PyQt5.QtWidgets import QApplication, QAction, QDialog, QFileDialog, QMessageBox
 
 from .i18n import tr
 from .theme import *
 from .meta import APP_NAME, APP_VERSION, GELPROJ_FORMAT_VERSION
-from .imaging import copy_pil_image_to_clipboard, image_histogram, pil_to_pixmap
+from .imaging import copy_pil_image_to_clipboard, image_histogram
 from .models import CurveModel, Lane, band_prominence, project_band_sensitivity
 from .dialogs import _dialog_style
 from .export_dialog import ExportDialog, render_export
 
 
 _RECENT_FILES_PATH = Path(os.path.expanduser("~")) / ".bandwagon_recent.json"
-_RECENT_FILES_MAX = 10
+_RECENT_FILES_MAX = 12
+
+
+def _temporary(path):
+    roots = [tempfile.gettempdir(), os.getenv('TEMP'), os.getenv('TMP')]
+    if os.name == 'nt':
+        roots.extend([Path.home() / 'AppData/Local/Temp',
+                      Path(os.getenv('SystemRoot', 'C:/Windows')) / 'Temp'])
+    return any(Path(path).is_relative_to(root) for root in roots if root)
+
+
+def _pins():
+    return _RECENT_FILES_PATH.with_suffix('.pins.json')
+
+
+def _read_pins():
+    try:
+        return set(json.loads(_pins().read_text(encoding='utf-8')))
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def _write_pins(paths):
+    try:
+        _pins().write_text(json.dumps(sorted(paths)), encoding='utf-8')
+    except OSError:
+        pass
 
 
 def _load_recent_files():
@@ -46,7 +70,7 @@ def _load_recent_files():
         if _RECENT_FILES_PATH.exists():
             data = json.loads(_RECENT_FILES_PATH.read_text(encoding="utf-8"))
             if isinstance(data, list):
-                return [p for p in data if isinstance(p, str)]
+                return [p for p in data if isinstance(p, str) and not _temporary(p)]
     except Exception:
         pass
     return []
@@ -90,8 +114,11 @@ class FileIOMixin:
         중복 없이 그 항목을 앞으로 이동). 파일 열기와 수동 저장 성공 시
         공통으로 호출하며, 자동 복구 파일은 기록하지 않는다."""
         path = str(Path(path).resolve())
-        recent = [p for p in _load_recent_files() if p != path]
-        recent.insert(0, path)
+        if _temporary(path):
+            return
+        recent = [path] + [p for p in _load_recent_files() if p != path]
+        pins = _read_pins()
+        recent.sort(key=lambda p: p not in pins)
         _save_recent_files(recent[:_RECENT_FILES_MAX])
 
     def _open_recent_file(self, path):
@@ -99,13 +126,19 @@ class FileIOMixin:
         조용히 실패하지 않고 알려준 뒤 목록에서 빼준다."""
         if not Path(path).exists():
             self._warn(tr("recent_file_missing_title"), tr("recent_file_missing_msg", path=path))
-            recent = [p for p in _load_recent_files() if p != path]
-            _save_recent_files(recent)
+            self._remove_recent(path)
             return
         self._open_path_here_or_new_window(path)
 
+    def _remove_recent(self, path):
+        _save_recent_files([p for p in _load_recent_files() if p != path])
+        _write_pins(_read_pins() - {path})
+        self.start_page.refresh()
+
     def _clear_recent_files(self):
         _save_recent_files([])
+        _write_pins(set())
+        self.start_page.refresh()
 
     def _rebuild_recent_menu(self):
         """"최근 파일" 서브메뉴가 열리기 직전(aboutToShow)마다 항목을 새로
@@ -140,7 +173,8 @@ class FileIOMixin:
         if getattr(self, '_opening_file', False):
             return
         self._opening_file = True
-        preview = None
+        self.status.showMessage(tr('opening_preview'))
+        self.status.repaint()
         win = None
         try:
             project = None
@@ -151,8 +185,6 @@ class FileIOMixin:
                 with Image.open(path) as src:
                     image = src.convert('RGB')
             new_window = self._orig is not None
-            if new_window or image.width*image.height >= 1000000 or project:
-                preview = self._show_open_preview(image)
             with ThreadPoolExecutor(max_workers=1) as pool:
                 future = pool.submit(_prepare_pixels, image, 'RGB' if new_window else self._ch)
                 win = self._target_window()
@@ -172,13 +204,10 @@ class FileIOMixin:
         except Exception as ex:
             if win is not None and win is not self and not win.isVisible():
                 win._dispose_closed_window()
-            if preview is not None:
-                preview.hide()
             self._warn(tr('open_failed_title'), str(ex))
         finally:
-            if preview is not None:
-                preview.hide()
-                preview.deleteLater()
+            if self.status.currentMessage() == tr('opening_preview'):
+                self.status.clearMessage()
             self._opening_file = False
 
     def _target_window(self):
@@ -188,24 +217,6 @@ class FileIOMixin:
         self.__class__._open_windows.append(win)
         return win
 
-    def _show_open_preview(self, image):
-        # Only the thumbnail is temporary. Editing always starts at full resolution.
-        scale = min(1., self.width()*.75/image.width, self.height()*.75/image.height)
-        size = tuple(max(1,round(n*scale)) for n in image.size)
-        thumb = image.resize(size, Image.Resampling.BILINEAR, reducing_gap=1.5)
-        pixmap = pil_to_pixmap(thumb)
-        panel = QLabel(self, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus)
-        layout = QVBoxLayout(panel)
-        photo = QLabel()
-        photo.setPixmap(pixmap)
-        photo.setAlignment(Qt.AlignCenter)
-        layout.addWidget(photo)
-        layout.addWidget(QLabel(tr('opening_preview')))
-        panel.adjustSize()
-        panel.move(self.frameGeometry().center() - panel.rect().center())
-        panel.show()
-        QApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
-        return panel
 
     def new_window(self):
         """완전히 빈 새 창을 하나 더 연다 — 파일 선택 없이 그냥 새 세션을
@@ -637,7 +648,7 @@ class FileIOMixin:
         selected = self.gel.selected_lane
         return {
             'tool': self._active_tool,
-            'stage': self.ribbon.currentIndex(),
+            'stage': self.ribbon.current_stage(),
             'layout': 2,
             'selected_lane': self.lanes.index(selected) if selected in self.lanes else None,
             'marker_number': self.sp_marker_lane.value(),
@@ -683,7 +694,7 @@ class FileIOMixin:
             stage = saved.get('stage', 0)
             if isinstance(stage, int) and 0 <= stage < 4:
                 if saved.get('layout') != 2: stage = min(3, stage+1)
-                self.ribbon.setCurrentIndex(stage)
+                self.ribbon.set_stage(stage)
         self._select_ribbon_tool(tool)
 
     def _prepare_output(self, allow_stale_copy=False):
