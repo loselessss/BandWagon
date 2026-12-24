@@ -119,17 +119,41 @@ def lane_boundary_signal(gray, count, yrange=None, sensitivity=50):
 
 def lane_band_residual(gray, count, yrange=None, sensitivity=50):
     """2D horizontal-background-corrected dark-band residual for lane width fitting."""
-    from scipy.ndimage import gaussian_filter1d, grey_closing
+    from scipy.ndimage import gaussian_filter, gaussian_filter1d, grey_closing
     sampled, xs, pitch, noise_floor = _sample_lane_grid(gray, count, yrange, sensitivity)
+    denoised = gaussian_filter(sampled, sigma=(0.8, 0.8), mode="reflect")
+    # Cap bright specular glare above each row's gel background so grey_closing
+    # cannot treat white reflections as background and invent dark margins.
+    row_cap = np.percentile(denoised, 85, axis=1, keepdims=True) + 8.0
+    capped = np.minimum(denoised, row_cap)
     win = max(5, int(round(pitch * 1.4)) | 1)
     background = gaussian_filter1d(
-        grey_closing(sampled, size=(1, win), mode="reflect"),
+        grey_closing(capped, size=(1, win), mode="reflect"),
         max(1.0, pitch * 0.15),
         axis=1,
         mode="reflect",
     )
-    residual = np.maximum(background - sampled - noise_floor, 0)
+    residual = np.maximum(background - capped - noise_floor, 0)
     return residual, xs
+
+
+def lane_comb_signal(gray, count, yrange=None, sensitivity=50, *, residual_xs=None):
+    """Glare-safe, vertical-shadow-free 1D lane presence signal for comb alignment."""
+    from scipy.ndimage import gaussian_filter1d
+    residual, xs = (lane_band_residual(gray, count, yrange=yrange, sensitivity=sensitivity)
+                    if residual_xs is None else residual_xs)
+    # Remove each column's vertical floor to suppress cassette shadows, borders,
+    # and closing baseline bias while preserving intermittent band rows.
+    col_floor = np.percentile(residual, 20, axis=0, keepdims=True)
+    band_res = np.maximum(residual - col_floor, 0)
+    pos = band_res[band_res > 1.0]
+    knee = max(8.0, float(np.percentile(pos, 70)) if pos.size else 8.0)
+    evidence = band_res / (band_res + knee)
+    col_sig = 0.4 * evidence.mean(axis=0) + 0.6 * np.percentile(evidence, 90, axis=0)
+    col_sig = np.maximum(col_sig - np.percentile(col_sig, 5), 0)
+    pitch = len(xs) / max(1, count)
+    sig = gaussian_filter1d(col_sig, max(0.8, pitch * 0.04), mode="nearest")
+    return np.interp(np.arange(gray.shape[1]), xs, sig)
 
 
 def image_histogram(image, channel):

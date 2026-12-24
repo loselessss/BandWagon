@@ -24,7 +24,7 @@ from .fluent_icons import icon
 from .theme import *
 from .models import Lane, band_prominence
 from .lane_geometry import (valid_lane_spans, regular_lane_spans, signal_lane_spans,
-                            resize_lane_spans, marker_grid_spans)
+                            resize_lane_spans, marker_grid_spans, global_lane_partition)
 from .widgets import StdCurveView, FineSlider
 from .checkbox import TickCheckBox
 from .dialogs import MarkerPresetManager, _dialog_style, _no_help_button
@@ -1408,7 +1408,7 @@ class LanesMixin:
             return
         spans = signal_lane_spans(sm, spans, independent=True,
                                   gray=sub_gray, yrange=self.gel.vrange,
-                                  sensitivity=sensitivity)
+                                  sensitivity=sensitivity, refine_comb=True)
         if spans is None:
             self._info(tr('detect_fail_title'), tr('detect_fail_count_msg', n=n_target))
             return
@@ -1601,46 +1601,8 @@ class LanesMixin:
 
     @staticmethod
     def _global_lane_partition(signal, count, width, centres=None):
-        """Bounded-resolution DP: weak boundary evidence plus a soft width prior.
-
-        Each transition makes one lane. Fixed endpoints and positive widths
-        guarantee exactly count contiguous, non-overlapping output intervals.
-        Sampling bounds work independently of camera resolution.
-        """
-        if count <= 0 or width < 2 * count or len(signal) != width or not np.all(np.isfinite(signal)):
-            return None
-        size = min(width, 2048)
-        sampled = np.interp(np.linspace(0, width - 1, size), np.arange(width), signal)
-        evidence = (sampled - sampled.min()) / max(float(np.ptp(sampled)), 1e-9)
-        pitch = size / count
-        min_width = max(1, int(np.ceil(np.ceil(width / count * .70) * size / width)))
-        max_width = max(min_width, int(np.floor(np.floor(width / count * 1.30) * size / width)))
-        anchors = None if centres is None else (np.asarray(centres) + .5) * size / width
-        cost = np.full((count + 1, size + 1), np.inf)
-        previous = np.zeros((count + 1, size + 1), dtype=np.int32)
-        cost[0, 0] = 0
-        for lane in range(1, count + 1):
-            low = max(lane * min_width, size - (count - lane) * max_width)
-            high = min(lane * max_width, size - (count - lane) * min_width)
-            for end in range(low, high + 1):
-                if anchors is not None and end <= anchors[lane - 1]:
-                    continue
-                starts = np.arange(max(0, end - max_width), end - min_width + 1)
-                if anchors is not None:
-                    starts = starts[starts <= anchors[lane - 1]]
-                if not len(starts):
-                    continue
-                values = cost[lane - 1, starts] + .8 * ((end - starts) / pitch - 1) ** 2
-                best = int(np.argmin(values))
-                cost[lane, end] = values[best] + (evidence[min(end, size - 1)] if lane < count else 0)
-                previous[lane, end] = starts[best]
-        if not np.isfinite(cost[count, size]):
-            return None
-        bounds = [size]
-        for lane in range(count, 0, -1):
-            bounds.append(int(previous[lane, bounds[-1]]))
-        bounds = [round(x * width / size) for x in reversed(bounds)]
-        return [(a, b - 1) for a, b in zip(bounds, bounds[1:])]
+        """Bounded-resolution DP: weak boundary evidence plus a soft width prior."""
+        return global_lane_partition(signal, count, width, centres)
 
     def _clear_lanes(self, *, rebuild=True):
         """레인 목록을 비우는 저수준 동작 — 기하변환으로 좌표가 무효화될

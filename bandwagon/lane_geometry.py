@@ -55,7 +55,141 @@ def _strip_border_walls(sub, at_left, at_right):
     return cleaned
 
 
-def fit_lane_widths_2d(gray, partitions, yrange=None, sensitivity=50):
+def global_lane_partition(signal, count, width, centres=None):
+    """Bounded-resolution DP: weak boundary evidence plus a soft width prior.
+
+    Each transition makes one lane. Fixed endpoints and positive widths
+    guarantee exactly count contiguous, non-overlapping output intervals.
+    Sampling bounds work independently of camera resolution.
+    """
+    if count <= 0 or width < 2 * count or len(signal) != width or not np.all(np.isfinite(signal)):
+        return None
+    size = min(width, 2048)
+    sampled = np.interp(np.linspace(0, width - 1, size), np.arange(width), signal)
+    evidence = (sampled - sampled.min()) / max(float(np.ptp(sampled)), 1e-9)
+    pitch = size / count
+    min_width = max(1, int(np.ceil(np.ceil(width / count * .70) * size / width)))
+    max_width = max(min_width, int(np.floor(np.floor(width / count * 1.30) * size / width)))
+    anchors = None if centres is None else (np.asarray(centres) + .5) * size / width
+    cost = np.full((count + 1, size + 1), np.inf)
+    previous = np.zeros((count + 1, size + 1), dtype=np.int32)
+    cost[0, 0] = 0
+    for lane in range(1, count + 1):
+        low = max(lane * min_width, size - (count - lane) * max_width)
+        high = min(lane * max_width, size - (count - lane) * min_width)
+        for end in range(low, high + 1):
+            if anchors is not None and end <= anchors[lane - 1]:
+                continue
+            starts = np.arange(max(0, end - max_width), end - min_width + 1)
+            if anchors is not None:
+                starts = starts[starts <= anchors[lane - 1]]
+            if not len(starts):
+                continue
+            values = cost[lane - 1, starts] + .8 * ((end - starts) / pitch - 1) ** 2
+            best = int(np.argmin(values))
+            cost[lane, end] = values[best] + (evidence[min(end, size - 1)] if lane < count else 0)
+            previous[lane, end] = starts[best]
+    if not np.isfinite(cost[count, size]):
+        return None
+    bounds = [size]
+    for lane in range(count, 0, -1):
+        bounds.append(int(previous[lane, bounds[-1]]))
+    bounds = [round(x * width / size) for x in reversed(bounds)]
+    return [(a, b - 1) for a, b in zip(bounds, bounds[1:])]
+
+
+def comb_lane_partitions(signal, count, width):
+    """Align a periodic N-lane comb to a 1D lane presence signal.
+
+    Prevents missing middle lanes, faint outer lanes, and uncropped left/right
+    gel margins from stretching the pitch and shifting every lane off-center.
+    Returns ``None`` when periodic contrast is too weak to justify a comb.
+    """
+    from scipy.ndimage import gaussian_filter1d
+    sig = np.asarray(signal, dtype=float)
+    if (sig.ndim != 1 or len(sig) != width or count < 2 or width < 2 * count
+            or not np.isfinite(sig).all() or float(sig.max()) <= 1e-6):
+        return None
+    s = sig / float(sig.max())
+    x = np.arange(width, dtype=float)
+    nom = width / count
+    s_sm = gaussian_filter1d(s, max(1.0, nom * .08), mode="nearest")
+    s_sm = s_sm / max(float(s_sm.max()), 1e-9)
+    pres = np.clip((s_sm - .06) / .45, 0.0, 1.0)
+    csum = np.concatenate(([0.0], np.cumsum(pres)))
+    tot = max(float(csum[-1]), 1e-9)
+    k = np.arange(count, dtype=float)
+
+    def search(p_ratios):
+        best_score = -1e9
+        best_params = None
+        for ratio in p_ratios:
+            p = ratio * nom
+            span = (count - 1) * p
+            if span >= width - 2:
+                continue
+            x0_lo = max(1.0, .25 * p)
+            x0_hi = min(width - 2.0 - span, width - 1.0 - span - .25 * p)
+            if x0_hi < x0_lo:
+                continue
+            step = max(1.0, p / 24.0)
+            x0s = np.arange(x0_lo, x0_hi + .5 * step, step)
+            cs = x0s[:, None] + p * k[None, :]
+            gs = cs[:, :-1] + .5 * p
+            cv = np.interp(cs, x, s_sm)
+            gv = np.interp(gs, x, s_sm)
+            lg = np.interp(np.clip(cs[:, 0] - .5 * p, 0, width - 1), x, s_sm)
+            rg = np.interp(np.clip(cs[:, -1] + .5 * p, 0, width - 1), x, s_sm)
+            ag = np.empty_like(cv)
+            ag[:, 0] = .5 * (lg + gv[:, 0])
+            ag[:, -1] = .5 * (gv[:, -1] + rg)
+            if count > 2:
+                ag[:, 1:-1] = .5 * (gv[:, :-1] + gv[:, 1:])
+            mc = np.clip((cv - ag) / (cv + ag + .08), -.5, .6)
+            contrast = mc.mean(axis=1)
+            pos_frac = (mc > .05).mean(axis=1)
+            lo_i = np.clip(np.floor(cs[:, 0] - .55 * p).astype(int), 0, width)
+            hi_i = np.clip(np.ceil(cs[:, -1] + .55 * p).astype(int), 0, width)
+            out = 1.0 - (csum[hi_i] - csum[lo_i]) / tot
+            # Slight symmetry tie-breaker when outer lanes are blank.
+            left_m = cs[:, 0] - .5 * p
+            right_m = (width - 1) - (cs[:, -1] + .5 * p)
+            sym_pen = .006 * np.abs(left_m - right_m) / width
+            sc = contrast - .55 * out - .02 * abs(ratio - 1.0) - sym_pen
+            bi = int(np.argmax(sc))
+            if sc[bi] > best_score:
+                best_score = float(sc[bi])
+                best_params = (float(x0s[bi]), float(p), float(contrast[bi]),
+                               float(pos_frac[bi]), float(out[bi]))
+        return best_score, best_params
+
+    full_sc, full_p = search(np.linspace(.95, 1.02, 29))
+    wide_sc, wide_p = search(np.linspace(.68, .95, 55))
+    # Only shrink away from full width when a tighter comb locks onto a clear
+    # majority of lanes and beats the full-span fit meaningfully.
+    if (wide_p is not None and wide_p[2] >= .15 and wide_p[3] >= .55
+            and (full_p is None or wide_sc >= full_sc + .015)):
+        chosen = wide_p
+    else:
+        chosen = full_p
+    if chosen is None or chosen[2] < .05:
+        return None
+    x0, p = chosen[0], chosen[1]
+    cs = x0 + p * k
+    le = max(0, int(round(cs[0] - .55 * p)))
+    re = min(width - 1, int(round(cs[-1] + .55 * p)))
+    parts_rel = global_lane_partition(s[le:re + 1], count, re - le + 1, cs - le)
+    if parts_rel is None:
+        cuts = np.floor((cs[:-1] + cs[1:]) / 2).astype(int)
+        parts = ([(le, int(cuts[0]))]
+                 + [(int(cuts[i]) + 1, int(cuts[i + 1])) for i in range(count - 2)]
+                 + [(int(cuts[-1]) + 1, re)])
+    else:
+        parts = [(a + le, b + le) for a, b in parts_rel]
+    return parts if valid_lane_spans(parts, width, count=count) else None
+
+
+def fit_lane_widths_2d(gray, partitions, yrange=None, sensitivity=50, *, residual_xs=None):
     """Fit lane analysis windows from 2D active-band rows rather than an all-row mean.
 
     Measuring bands only on rows where dark bands actually appear avoids
@@ -69,28 +203,36 @@ def fit_lane_widths_2d(gray, partitions, yrange=None, sensitivity=50):
     width = arr.shape[1]
     if not valid_lane_spans(partitions, width):
         return None
-    residual, xs = lane_band_residual(arr, len(partitions), yrange=yrange, sensitivity=sensitivity)
+    residual, xs = (lane_band_residual(arr, len(partitions), yrange=yrange, sensitivity=sensitivity)
+                    if residual_xs is None else residual_xs)
     supports = []
+    strengths = []
     for left, right in partitions:
         ix = np.flatnonzero((xs >= left) & (xs <= right))
         if len(ix) < 3:
             supports.append(None)
+            strengths.append(0.0)
             continue
         sub = _strip_border_walls(residual[:, ix], left == 0, right == width - 1)
         row_peak = sub.max(axis=1)
         peak_max = float(row_peak.max())
         if peak_max <= 1.0:
             supports.append(None)
+            strengths.append(0.0)
             continue
         active = row_peak > max(1.0, peak_max * .15)
         profile = np.percentile(sub[active], 85, axis=0)
+        floor = float(np.percentile(profile, 15))
+        amp = float(profile.max() - floor)
         support = _measure_profile_support(profile, .16, max(1.0, abs(float(profile.max())) * .12))
         if support is None:
             supports.append(None)
+            strengths.append(0.0)
             continue
         lo, hi, reliable = support
         x_lo, x_hi = int(xs[ix[lo]]), int(xs[ix[hi]])
         supports.append((x_lo, x_hi, reliable))
+        strengths.append(amp)
 
     reliable_widths = []
     for item in supports:
@@ -102,17 +244,23 @@ def fit_lane_widths_2d(gray, partitions, yrange=None, sensitivity=50):
 
     ref_width = float(np.percentile(reliable_widths, 60))
     lo_clip, hi_clip = ref_width * .78, ref_width * 1.35
+    pos_str = [st for st in strengths if st > 0]
+    ref_str = float(np.median(pos_str)) if pos_str else 1.0
     result = []
-    for (left, right), support in zip(partitions, supports):
+    for (left, right), support, st in zip(partitions, supports, strengths):
+        part_c = (left + right) / 2
         if support is None:
             lane_w = int(round(ref_width))
-            centre = (left + right) / 2
+            centre = part_c
         else:
             measured = support[1] - support[0] + 1
             measured += max(2, int(round(measured * .08)))
             raw_w = measured if support[2] else ref_width
             lane_w = int(round(np.clip(raw_w, lo_clip, hi_clip)))
-            centre = (support[0] + support[1]) / 2
+            # Damp center pull on faint/blank lanes so noise specks stay on the comb.
+            alpha = float(np.clip(st / max(1.0, ref_str * .35), 0.0, 1.0))
+            meas_c = (support[0] + support[1]) / 2
+            centre = part_c + alpha * (meas_c - part_c)
         lane_w = min(lane_w, right - left + 1)
         start = max(left, min(right - lane_w + 1, int(round(centre - (lane_w - 1) / 2))))
         result.append((start, start + lane_w - 1))
@@ -120,7 +268,7 @@ def fit_lane_widths_2d(gray, partitions, yrange=None, sensitivity=50):
 
 
 def signal_lane_spans(signal, partitions, marker_index=None, *, independent=False,
-                      gray=None, yrange=None, sensitivity=50):
+                      gray=None, yrange=None, sensitivity=50, refine_comb=False):
     """Fit analysis windows inside search partitions, allowing unused margins.
 
     The marker's measured signal width is a prior, not a forced common width.
@@ -132,9 +280,26 @@ def signal_lane_spans(signal, partitions, marker_index=None, *, independent=Fals
 
     With independent=True, use each reliable local width as measured instead
     of limiting its growth relative to the reference. When ``gray`` is supplied,
-    use 2D active-band measurement via ``fit_lane_widths_2d``.
+    use 2D active-band measurement via ``fit_lane_widths_2d``. When
+    ``refine_comb`` is also true, align a global periodic comb before measuring
+    widths so missing lanes or empty margins do not drift the whole gel.
     """
     if gray is not None:
+        if refine_comb and len(partitions) >= 2:
+            from bandwagon.imaging import lane_band_residual, lane_comb_signal
+            arr = np.asarray(gray)
+            if (arr.ndim != 2 or arr.shape[0] < 1 or arr.shape[1] < 1
+                    or not np.isfinite(arr).all()
+                    or not valid_lane_spans(partitions, arr.shape[1])):
+                return None
+            res_comb, xs_comb = lane_band_residual(arr, len(partitions), yrange=yrange, sensitivity=50)
+            comb_sig = lane_comb_signal(arr, len(partitions), yrange=yrange, sensitivity=50,
+                                        residual_xs=(res_comb, xs_comb))
+            comb_parts = comb_lane_partitions(comb_sig, len(partitions), arr.shape[1])
+            target_parts = comb_parts if comb_parts is not None else partitions
+            reuse = (res_comb, xs_comb) if sensitivity == 50 else None
+            return fit_lane_widths_2d(arr, target_parts, yrange=yrange,
+                                      sensitivity=sensitivity, residual_xs=reuse)
         return fit_lane_widths_2d(gray, partitions, yrange=yrange, sensitivity=sensitivity)
     signal = np.asarray(signal, dtype=float)
     if signal.ndim != 1 or not np.isfinite(signal).all() or not valid_lane_spans(partitions, len(signal)):
@@ -237,7 +402,7 @@ def marker_grid_spans(gray, signal, initial, markers, anchor, yrange=None, sensi
     drift = np.max(abs(grid - local))
     uniform = origin + offsets * nominal
     if scores[best] <= 0 or (pitch < minimum and drift >= nominal
-                             and support(grid) <= support(local)):
+                             and support(grid) <= support(local) + .02):
         centres = local
     elif abs(pitch - nominal) <= .1 * nominal and np.max(abs(uniform - local)) <= .25 * nominal:
         # For an already regular, full-frame comb, damp small peak offsets.

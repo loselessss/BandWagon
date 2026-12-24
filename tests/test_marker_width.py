@@ -202,3 +202,89 @@ class MarkerWidthTest(unittest.TestCase):
         self.assertTrue(valid_lane_spans(spans, 300, count=3))
         widths = [b - a + 1 for a, b in spans]
         self.assertGreaterEqual(widths[1], int(widths[0] * .70))
+
+    @staticmethod
+    def _synthetic_gel(n, pitch, bw, left_margin, right_margin, strengths, seed=7):
+        rng = np.random.default_rng(seed)
+        W = int(round(left_margin + right_margin + n * pitch))
+        gray = np.clip(210 + rng.normal(0, 2.5, (300, W)), 0, 255).astype(np.float32)
+        gt = []
+        for i in range(n):
+            c = left_margin + (i + .5) * pitch
+            a = int(round(c - bw / 2)); b = int(round(c + bw / 2)) - 1
+            gt.append((a, b))
+            if strengths[i] > 0:
+                for y in (50, 120, 190, 240):
+                    gray[y:y + 8, max(0, a):min(W, b + 1)] -= strengths[i]
+        return np.clip(gray, 0, 255).astype(np.uint8), gt
+
+    @staticmethod
+    def _mean_iou_and_max_err(pred, gt):
+        ious = []
+        errs = []
+        for p, g in zip(pred, gt):
+            inter = max(0, min(p[1], g[1]) - max(p[0], g[0]) + 1)
+            union = max(p[1], g[1]) - min(p[0], g[0]) + 1
+            ious.append(inter / union if union > 0 else 0.0)
+            errs.append(abs((p[0] + p[1]) / 2 - (g[0] + g[1]) / 2))
+        return float(np.mean(ious)), float(np.max(errs))
+
+    def test_comb_detection_survives_missing_middle_lanes(self):
+        from bandwagon.lanes import LanesMixin
+        gray, gt = self._synthetic_gel(
+            15, 50, 28, 0, 0,
+            [90, 120, 80, 0, 0, 0, 0, 0, 70, 80, 90, 70, 80, 90, 85],
+        )
+        sm = lane_boundary_signal(gray, 15, sensitivity=50)
+        parts = LanesMixin._split_lanes_by_count(sm, 15, gray.shape[1])
+        pred = signal_lane_spans(sm, parts, independent=True, gray=gray, sensitivity=50, refine_comb=True)
+        self.assertTrue(valid_lane_spans(pred, gray.shape[1], count=15))
+        mean_iou, max_err = self._mean_iou_and_max_err(pred, gt)
+        self.assertGreaterEqual(mean_iou, .78)
+        self.assertLessEqual(max_err, 10.0)
+
+    def test_comb_detection_survives_blank_or_faint_end_lanes(self):
+        from bandwagon.lanes import LanesMixin
+        for strengths in (
+            [90, 110, 80, 75, 85, 80, 70, 85, 90, 75, 80, 70, 0, 0, 0],
+            [0, 110, 80, 75, 85, 80, 70, 85, 90, 75, 80, 70, 85, 80, 0],
+        ):
+            with self.subTest(strengths=(strengths[0], strengths[-1])):
+                gray, gt = self._synthetic_gel(15, 50, 28, 0, 0, strengths)
+                sm = lane_boundary_signal(gray, 15, sensitivity=50)
+                parts = LanesMixin._split_lanes_by_count(sm, 15, gray.shape[1])
+                pred = signal_lane_spans(sm, parts, independent=True, gray=gray, sensitivity=50, refine_comb=True)
+                self.assertTrue(valid_lane_spans(pred, gray.shape[1], count=15))
+                mean_iou, max_err = self._mean_iou_and_max_err(pred, gt)
+                self.assertGreaterEqual(mean_iou, .78)
+                self.assertLessEqual(max_err, 10.0)
+
+    def test_comb_detection_handles_outer_margins_and_specular_glare(self):
+        from bandwagon.lanes import LanesMixin
+        gray, gt = self._synthetic_gel(
+            15, 50, 28, 95, 95,
+            [90, 110, 80, 0, 0, 0, 0, 85, 90, 75, 80, 70, 85, 80, 85],
+        )
+        # Bright specular glare patches in empty outer margins must not inflate background.
+        gray[40:120, 15:65] = 255
+        gray[160:240, -65:-15] = 255
+        sm = lane_boundary_signal(gray, 15, sensitivity=50)
+        parts = LanesMixin._split_lanes_by_count(sm, 15, gray.shape[1])
+        pred = signal_lane_spans(sm, parts, independent=True, gray=gray, sensitivity=50, refine_comb=True)
+        self.assertTrue(valid_lane_spans(pred, gray.shape[1], count=15))
+        mean_iou, max_err = self._mean_iou_and_max_err(pred, gt)
+        self.assertGreaterEqual(mean_iou, .78)
+        self.assertLessEqual(max_err, 10.0)
+
+    def test_weak_lane_center_damping_prevents_noise_speck_jitter(self):
+        gray = np.full((200, 300), 220, dtype=np.uint8)
+        for y in (40, 90, 140):
+            gray[y:y + 8, 30:70] = 40
+            gray[y:y + 8, 230:270] = 40
+        # Tiny faint off-center speck inside an otherwise blank middle partition.
+        gray[95:100, 112:120] = 200
+        parts = [(0, 99), (100, 199), (200, 299)]
+        spans = fit_lane_widths_2d(gray, parts)
+        self.assertTrue(valid_lane_spans(spans, 300, count=3))
+        mid_center = (spans[1][0] + spans[1][1]) / 2
+        self.assertLessEqual(abs(mid_center - 149.5), 12.0)
