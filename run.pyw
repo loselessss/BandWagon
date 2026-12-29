@@ -57,7 +57,7 @@ def _run():
         return
 
     try:
-        main()
+        main(qa=not getattr(sys, "frozen", False))
     except SystemExit:
         raise
     except Exception:

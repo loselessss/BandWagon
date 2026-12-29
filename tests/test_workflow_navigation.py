@@ -43,6 +43,17 @@ class WorkflowNavigationTest(unittest.TestCase):
                     patch('bandwagon.__main__.main') as main:
                 run._run()
                 main.assert_called_once_with(qa=not frozen)
+        import importlib.machinery, importlib.util
+        from pathlib import Path
+        loader = importlib.machinery.SourceFileLoader('run_pyw', str(Path(__file__).resolve().parents[1] / 'run.pyw'))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        run_pyw = importlib.util.module_from_spec(spec)
+        loader.exec_module(run_pyw)
+        for frozen in (True, False):
+            with patch.object(run_pyw.sys, 'frozen', frozen, create=True), \
+                    patch('bandwagon.__main__.main') as main:
+                run_pyw._run()
+                main.assert_called_once_with(qa=not frozen)
         previous = self.app.property('bandwagonQA')
         self.app.setProperty('bandwagonQA', True)
         self.addCleanup(self.app.setProperty, 'bandwagonQA', previous)

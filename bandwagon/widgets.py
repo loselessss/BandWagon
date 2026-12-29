@@ -1433,13 +1433,26 @@ class StdCurveView(QWidget):
         super().__init__(parent)
         self.setMinimumHeight(200)
         self._xy = None; self._slope = 0; self._icept = 0; self._r2 = 0
+        self._samples = []
+        self.x_label = ''
+        self.y_label = ''
 
-    def set_fit(self, xs, ys, slope, icept, r2):
+    def set_fit(self, xs, ys, slope, icept, r2, samples=None):
         self._xy = (xs, ys); self._slope = slope; self._icept = icept; self._r2 = r2
+        self._samples = list(samples or [])
         self.update()
 
     def clear(self):
-        self._xy = None; self.update()
+        self._xy = None; self._samples = []; self.update()
+
+    @staticmethod
+    def _fmt_tick(v):
+        if v == 0:
+            return '0'
+        av = abs(v)
+        if av >= 1e4 or av < 1e-2:
+            return f'{v:.2g}'
+        return f'{v:.3g}'
 
     def paintEvent(self, _):
         qp = QPainter(self); qp.setRenderHint(QPainter.Antialiasing)
@@ -1450,21 +1463,42 @@ class StdCurveView(QWidget):
             qp.drawText(self.rect().adjusted(12, 8, -12, -8), Qt.AlignCenter | Qt.TextWordWrap,
                         tr("std_curve_empty_hint"))
             return
-        pad = 34
-        w = self.width() - 2 * pad; h = self.height() - 2 * pad
+        pl, pt, pr, pb = 50, 32, 14, 30
+        w = max(1, self.width() - pl - pr)
+        h = max(1, self.height() - pt - pb)
+        plot_rect = QRectF(pl, pt, w, h)
         xs, ys = self._xy
-        xmin, xmax = min(xs), max(xs); ymin, ymax = min(ys), max(ys)
+        all_x = list(xs) + [s[0] for s in self._samples]
+        all_y = list(ys) + [s[1] for s in self._samples]
+        xmin, xmax = min(all_x), max(all_x)
+        ymin, ymax = min(all_y), max(all_y)
         if xmax == xmin: xmax = xmin + 1
         if ymax == ymin: ymax = ymin + 1
-        def tx(v): return pad + (v - xmin) / (xmax - xmin) * w
-        def ty(v): return pad + h - (v - ymin) / (ymax - ymin) * h
+        xpad = (xmax - xmin) * 0.08
+        ypad = (ymax - ymin) * 0.08
+        xmin -= xpad; xmax += xpad
+        if min(all_y) >= 0:
+            ymin = max(0.0, ymin - ypad)
+        else:
+            ymin -= ypad
+        ymax += ypad
+        if xmax == xmin: xmax = xmin + 1
+        if ymax == ymin: ymax = ymin + 1
+
+        def tx(v): return pl + (v - xmin) / (xmax - xmin) * w
+        def ty(v): return pt + h - (v - ymin) / (ymax - ymin) * h
 
         qp.setPen(QPen(QColor(GRIDC), 1))
+        for i in range(3):
+            yy = pt + i / 2 * h
+            qp.drawLine(QPointF(pl, yy), QPointF(pl + w, yy))
         for i in range(5):
-            f = i / 4
-            qp.drawLine(int(pad + f * w), pad, int(pad + f * w), pad + h)
-            qp.drawLine(pad, int(pad + f * h), pad + w, int(pad + f * h))
+            xx = pl + i / 4 * w
+            qp.drawLine(QPointF(xx, pt), QPointF(xx, pt + h))
 
+        # Clip regression line and markers strictly inside the plot region.
+        qp.save()
+        qp.setClipRect(plot_rect)
         rx = np.linspace(xmin, xmax, 80); ry = self._slope * rx + self._icept
         path = QPainterPath()
         for i, (a, b) in enumerate(zip(rx, ry)):
@@ -1472,17 +1506,96 @@ class StdCurveView(QWidget):
             path.moveTo(p) if i == 0 else path.lineTo(p)
         qp.setPen(QPen(QColor(CYAN), 1.8)); qp.drawPath(path)
 
+        sample_col = QColor('#ffc43d')
+        for sx, sy, _name in self._samples:
+            px, py = tx(sx), ty(sy)
+            diamond = QPolygonF([
+                QPointF(px, py - 4.5), QPointF(px + 4.5, py),
+                QPointF(px, py + 4.5), QPointF(px - 4.5, py),
+            ])
+            qp.setPen(QPen(QColor(INK1), 1.2)); qp.setBrush(sample_col)
+            qp.drawPolygon(diamond)
+
+        qp.setFont(QFont("DejaVu Sans", 7))
+        fm_pt = qp.fontMetrics()
         for a, b in zip(xs, ys):
+            px, py = tx(a), ty(b)
             qp.setPen(QPen(QColor(INK1), 1.5)); qp.setBrush(QColor(LIME))
-            qp.drawEllipse(QPointF(tx(a), ty(b)), 4.5, 4.5)
+            qp.drawEllipse(QPointF(px, py), 4.0, 4.0)
+            lbl = f'{a:g}'
+            lw = fm_pt.horizontalAdvance(lbl)
+            lx = min(pl + w - lw - 2, px + 5)
+            ly = max(pt + fm_pt.ascent() + 1, py - 5)
+            qp.setPen(QColor(INKT))
+            qp.drawText(QPointF(lx, ly), lbl)
+        qp.restore()
 
         qp.setPen(QPen(QColor(LINE2), 1))
-        qp.drawLine(pad, pad, pad, pad + h)
-        qp.drawLine(pad, pad + h, pad + w, pad + h)
-        qp.setPen(QColor(LIME)); qp.setFont(QFont("DejaVu Sans Mono", 9, QFont.Bold))
-        qp.drawText(QRectF(pad, 6, w, 16), Qt.AlignRight, f"R\u00b2 = {self._r2:.4f}")
-        qp.setPen(QColor(MUTE)); qp.setFont(QFont("DejaVu Sans", 8))
-        qp.drawText(QRectF(pad, pad + h + 4, w, 14), Qt.AlignCenter, getattr(self, 'metric_label', ''))
+        qp.drawLine(QPointF(pl, pt), QPointF(pl, pt + h))
+        qp.drawLine(QPointF(pl, pt + h), QPointF(pl + w, pt + h))
+
+        # Y-axis unit (above axis, clear of top tick) and numeric ticks
+        tick_font = QFont("DejaVu Sans", 7)
+        qp.setFont(tick_font)
+        qp.setPen(QColor(MUTE))
+        y_unit = self.y_label or "AU"
+        qp.drawText(QRectF(2, pt - 14, pl + 48, 12), Qt.AlignLeft | Qt.AlignVCenter, y_unit)
+        qp.drawText(QRectF(2, pt, pl - 6, 12), Qt.AlignRight | Qt.AlignTop, self._fmt_tick(ymax))
+        qp.drawText(QRectF(2, pt + h / 2 - 6, pl - 6, 12), Qt.AlignRight | Qt.AlignVCenter, self._fmt_tick((ymin + ymax) / 2))
+        qp.drawText(QRectF(2, pt + h - 11, pl - 6, 12), Qt.AlignRight | Qt.AlignBottom, self._fmt_tick(ymin))
+
+        # X-axis ticks and elided label
+        qp.drawText(QRectF(pl, pt + h + 2, w / 2, 12), Qt.AlignLeft | Qt.AlignVCenter, self._fmt_tick(xmin))
+        qp.drawText(QRectF(pl + w / 2, pt + h + 2, w / 2, 12), Qt.AlignRight | Qt.AlignVCenter, self._fmt_tick(xmax))
+        xlabel = self.x_label or getattr(self, 'metric_label', '') or ''
+        label_font = QFont("DejaVu Sans", 7)
+        qp.setFont(label_font)
+        elided = qp.fontMetrics().elidedText(xlabel, Qt.ElideMiddle, max(1, w))
+        qp.drawText(QRectF(pl, pt + h + 15, w, 13), Qt.AlignCenter, elided)
+
+        # Top legend (left) and R² (right)
+        r2_color = QColor(LIME if self._r2 >= 0.9 else '#ffc43d')
+        r2_text = f"R\u00b2 = {self._r2:.4f}"
+        qp.setFont(QFont("DejaVu Sans Mono", 8, QFont.Bold))
+        r2_w = qp.fontMetrics().horizontalAdvance(r2_text) + 4
+        qp.setPen(r2_color)
+        qp.drawText(QRectF(self.width() - pr - r2_w, 4, r2_w, 16), Qt.AlignRight | Qt.AlignVCenter, r2_text)
+
+        leg_font = QFont("DejaVu Sans", 7)
+        qp.setFont(leg_font)
+        fm_leg = qp.fontMetrics()
+        lx = 10
+        max_lx = self.width() - pr - r2_w - 6
+        cy = 12
+        # BSA std dot
+        txt = tr('std_legend_bsa')
+        if lx + 12 + fm_leg.horizontalAdvance(txt) <= max_lx:
+            qp.setPen(QPen(QColor(INK1), 1)); qp.setBrush(QColor(LIME))
+            qp.drawEllipse(QPointF(lx + 4, cy), 3.5, 3.5)
+            qp.setPen(QColor(INKT))
+            qp.drawText(QPointF(lx + 11, cy + fm_leg.ascent() / 2 - 1), txt)
+            lx += 11 + fm_leg.horizontalAdvance(txt) + 8
+        # Fit line
+        txt = tr('std_legend_fit')
+        if lx + 16 + fm_leg.horizontalAdvance(txt) <= max_lx:
+            qp.setPen(QPen(QColor(CYAN), 2))
+            qp.drawLine(QPointF(lx, cy), QPointF(lx + 10, cy))
+            qp.setPen(QColor(INKT))
+            qp.drawText(QPointF(lx + 13, cy + fm_leg.ascent() / 2 - 1), txt)
+            lx += 13 + fm_leg.horizontalAdvance(txt) + 8
+        # Sample diamond
+        if self._samples:
+            txt = tr('std_legend_sample')
+            if lx + 12 + fm_leg.horizontalAdvance(txt) <= max_lx:
+                cx = lx + 4
+                diamond = QPolygonF([
+                    QPointF(cx, cy - 3.8), QPointF(cx + 3.8, cy),
+                    QPointF(cx, cy + 3.8), QPointF(cx - 3.8, cy),
+                ])
+                qp.setPen(QPen(QColor(INK1), 1)); qp.setBrush(sample_col)
+                qp.drawPolygon(diamond)
+                qp.setPen(QColor(INKT))
+                qp.drawText(QPointF(lx + 11, cy + fm_leg.ascent() / 2 - 1), txt)
 
 
 # ═══════════════════════════════════════════════════════════════════

@@ -426,6 +426,7 @@ class Analyzer(RibbonMixin, StyleMixin, GeometryMixin, LanesMixin, FileIOMixin, 
         file_layout.addWidget(file_hint)
         file_layout.addStretch()
         self.tabs.addTab(file_page, tr('workflow_files'))
+        self._build_tab_quant_load()
 
         self._splash_step(tr("splash_almost_done"))
         # 커브 위젯이 생성된 뒤에 연결 (탭 전환 시 커브 갱신)

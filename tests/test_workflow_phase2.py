@@ -11,7 +11,7 @@ from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import numpy as np
 from PIL import Image
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import QPoint, Qt
 from PyQt5.QtWidgets import QApplication, QPushButton
 
 from bandwagon.app import Analyzer
@@ -204,7 +204,12 @@ class WorkflowPhase2Test(unittest.TestCase):
         w._select_ribbon_tool('quant')
         w.resize(1000, 700); w.show()
         self.app.processEvents()
-        self.assertLess(w.quant_result_card.y(), w.quant_review.y())
+        scroll = w.tabs.currentWidget()
+        card_y = w.quant_result_card.mapTo(w, QPoint(0, 0)).y()
+        self.assertLess(card_y, scroll.viewport().mapTo(w, QPoint(0, 0)).y())
+        scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
+        self.app.processEvents()
+        self.assertEqual(w.quant_result_card.mapTo(w, QPoint(0, 0)).y(), card_y)
         self.assertFalse(w.std_view.isVisible())
         self.assertFalse(w.quant_copy_result.isEnabled())
         self.assign_bsa(0, 2); self.assign_bsa(1, 1)
@@ -214,13 +219,112 @@ class WorkflowPhase2Test(unittest.TestCase):
         self.app.processEvents()
         self.assertTrue(w.std_view.isVisible())
         self.assertTrue(w.quant_copy_result.isEnabled())
+        self.assertIn('(AU)', w.quant_review.horizontalHeaderItem(2).text())
+        self.assertEqual(w.std_view.x_label, tr('std_xaxis_conc'))
+        self.assertEqual(w.std_view.y_label, tr('std_yaxis_signal'))
+        self.assertEqual(len(w.std_view._samples), 1)
+        self.assertAlmostEqual(w.std_view._samples[0][0], 1.5)
+        self.assertAlmostEqual(w.std_view._samples[0][1], 160.0)
+        self.assertEqual(w.std_view._samples[0][2], w.lanes[2].name)
         sample_row = next(r for r in range(w.quant_review.rowCount())
                           if w.quant_review.item(r, 0).data(Qt.UserRole) is w.lanes[2])
         self.assertIn('1.50 μg', w.quant_review.item(sample_row, 3).text())
         w.quant_lane_combo.setCurrentIndex(2)
+        self.app.processEvents()
+        self.assertTrue(w.quant_sample_box.isVisible())
+        self.assertLess(w.quant_sample_box.mapTo(w, QPoint(0, 0)).y(),
+                        w.bsa_concentration.mapTo(w, QPoint(0, 0)).y())
         w.quant_load.setValue(5); w.quant_dilution.setValue(10)
         w._save_quant_sample_inputs()
-        self.assertIn('3 mg/mL', w.quant_review.item(sample_row, 3).text())
+        self.assertTrue(w.quant_review.item(sample_row, 3).text().startswith('3 mg/mL'))
+
+    def test_std_curve_clips_steep_negative_fit_line(self):
+        from PyQt5.QtGui import QColor
+        view = self.win.std_view
+        view.resize(340, 165)
+        view.metric_label = 'ImageJ Measure · RawIntDen'
+        view.set_fit([100.0, 200.0, 300.0, 900.0], [1.0, 2.0, 4.0, 0.5], -0.05, 18.0, 0.1364)
+        view.show()
+        self.app.processEvents()
+        img = view.grab().toImage()
+        # Bottom strip (below plot axis) must not contain cyan regression line pixels.
+        for y in range(img.height() - 18, img.height()):
+            for x in range(img.width()):
+                c = QColor(img.pixel(x, y))
+                self.assertFalse(c.red() < 120 and c.green() > 180 and c.blue() > 230,
+                                 f'Cyan line leaked to ({x}, {y}): {c.getRgb()[:3]}')
+
+    def test_quant_load_ribbon_equal_volume_and_per_lane_editing(self):
+        w = self.win
+        self.assign_bsa(0, 2); self.assign_bsa(1, 1)
+        for lane, value in zip(w.lanes, (210., 110., 160.)):
+            lane.peak_area = np.full(len(lane.peaks), value)
+        w.lanes[2].quant_load = None
+        w.lanes[2].quant_dilution = None
+        w._select_ribbon_tool('quant_load')
+        w.resize(900, 620); w.show()
+        self.app.processEvents()
+        scroll = w.tabs.currentWidget()
+        self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
+        w.sp_equal_load.setValue(10.0)
+        w.chk_equal_load.setChecked(True)
+        self.app.processEvents()
+        self.assertEqual(w.lanes[0].bsa_load, 10.0)
+        self.assertEqual(w.lanes[1].bsa_load, 10.0)
+        self.assertEqual(w.lanes[2].quant_load, 10.0)
+        self.assertEqual(w.lanes[2].quant_dilution, 1.0)
+        self.assertEqual(w.lanes[0].bsa_amount, 20.0)
+        self.assertEqual(w.lanes[1].bsa_amount, 10.0)
+        self.assertIn('mg/mL', w.std_label.text())
+        self.assertFalse(w.load_table.cellWidget(0, 1).isEnabled())
+
+        # Unchecking unlocks per-lane volumes and recalculates on commit.
+        w.chk_equal_load.setChecked(False)
+        self.app.processEvents()
+        vol_spin = w.load_table.cellWidget(2, 1)
+        fac_spin = w.load_table.cellWidget(2, 2)
+        self.assertTrue(vol_spin.isEnabled())
+        vol_spin.setValue(5.0)
+        fac_spin.setValue(10.0)
+        w._commit_load_table()
+        self.assertEqual(w.lanes[2].quant_load, 5.0)
+        self.assertEqual(w.lanes[2].quant_dilution, 10.0)
+        self.assertIn(tr('quant_stock_conc', conc=30), w.std_label.text())
+
+    def test_single_band_bsa_auto_confirms_and_one_click_button(self):
+        w = self.win
+        for lane, value in zip(w.lanes, (210., 110., 160.)):
+            lane.peaks = lane.peaks[:1]
+            lane.peak_bounds = lane.peak_bounds[:1]
+            lane.peak_area = np.array([value])
+            lane.peak_volume = np.array([value])
+            lane.quant_peak_y = None
+        w._select_ribbon_tool('quant')
+        w.resize(1000, 700); w.show()
+        self.assign_bsa(0, 2)
+        self.assertEqual(w.lanes[0].quant_peak_y, int(w.lanes[0].peaks[0]))
+        self.assign_bsa(1, 1)
+        self.assertEqual(w.lanes[1].quant_peak_y, int(w.lanes[1].peaks[0]))
+        self.assertTrue(w.std_view.isVisible())
+        self.assertFalse(w.quant_confirm_single_bsa.isVisible())
+
+        # Simulate already-saved project with unconfirmed single-band BSA lanes.
+        for lane in w.lanes[:2]:
+            lane.quant_peak_y = None
+        w._compute_std()
+        self.app.processEvents()
+        self.assertFalse(w.std_view.isVisible())
+        self.assertTrue(w.quant_confirm_single_bsa.isVisible())
+        self.assertIn('2', w.quant_confirm_single_bsa.text())
+
+        w.quant_confirm_single_bsa.click()
+        self.app.processEvents()
+        self.assertTrue(all(l.quant_peak_y == int(l.peaks[0]) for l in w.lanes[:2]))
+        self.assertTrue(w.std_view.isVisible())
+        self.assertFalse(w.quant_confirm_single_bsa.isVisible())
+        w.lanes[2].quant_peak_y = int(w.lanes[2].peaks[0])
+        w._compute_std()
+        self.assertIn('1.50 μg', w.std_label.text())
 
     def test_sample_stock_result_requires_explicit_inputs(self):
         w = self.win
@@ -230,7 +334,8 @@ class WorkflowPhase2Test(unittest.TestCase):
         w.quant_lane_combo.setCurrentIndex(2)
         w.quant_load.setValue(5)
         w._save_quant_sample_inputs()
-        self.assertNotIn('mg/mL', w.std_label.text())
+        sample_section = w.std_label.text().split(tr('std_sample_est_header'))[1]
+        self.assertNotIn('mg/mL', sample_section)
         w.quant_dilution.setValue(10); w.quant_group.setText('SEC')
         w._save_quant_sample_inputs()
         self.assertIn(tr('quant_stock_conc', conc=3), w.std_label.text())

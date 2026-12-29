@@ -1124,6 +1124,8 @@ class GeometryMixin:
                 "band_sensitivity": self.sp_prom.value(),
                 "lane_sensitivity": self.sp_lane_sensitivity.value(),
                 "quant_method": self.quant_method.currentData(),
+                "equal_load": self.chk_equal_load.isChecked(),
+                "equal_load_ul": self.sp_equal_load.value(),
                 "lane_xrange": self._lane_xrange(),
                 "distance": self.sp_dist.value(),
                 "band_threshold": self.sl_band_thresh.value(),
@@ -1220,6 +1222,12 @@ class GeometryMixin:
             self.sp_prom.setValue(int(round(float(ap.get("band_sensitivity", 50)))))
             self.sp_lane_sensitivity.setValue(int(ap.get('lane_sensitivity', 50)))
             self.quant_method.setCurrentIndex(int(ap.get('quant_method') == 'raw'))
+            self.chk_equal_load.blockSignals(True)
+            self.sp_equal_load.blockSignals(True)
+            self.chk_equal_load.setChecked(bool(ap.get('equal_load', False)))
+            self.sp_equal_load.setValue(float(ap.get('equal_load_ul', 10.0)))
+            self.chk_equal_load.blockSignals(False)
+            self.sp_equal_load.blockSignals(False)
             if self._orig is not None:
                 for spin in (self.sp_lane_left, self.sp_lane_right): spin.setMaximum(self._orig.width - 1)
             xrange = ap.get('lane_xrange')

@@ -441,6 +441,8 @@ class FileIOMixin:
                 "band_sensitivity": self.sp_prom.value(),
                 "lane_sensitivity": self.sp_lane_sensitivity.value(),
                 "quant_method": self.quant_method.currentData(),
+                "equal_load": self.chk_equal_load.isChecked(),
+                "equal_load_ul": self.sp_equal_load.value(),
                 "lane_xrange": self._lane_xrange(),
                 "distance": self.sp_dist.value(),
                 "band_threshold": self.sl_band_thresh.value(),
@@ -626,6 +628,8 @@ class FileIOMixin:
                 "prominence": round(101 - band_prominence(self.sp_prom.value())),
                 "lane_sensitivity": self.sp_lane_sensitivity.value(),
                 "quant_method": self.quant_method.currentData(),
+                "equal_load": self.chk_equal_load.isChecked(),
+                "equal_load_ul": self.sp_equal_load.value(),
                 "lane_xrange": self._lane_xrange(),
                 "distance": self.sp_dist.value(),
                 "band_threshold": self.sl_band_thresh.value(),
@@ -689,10 +693,10 @@ class FileIOMixin:
             fallback = 'results'
         tool = saved.get('tool', fallback)
         if not isinstance(tool, str) or tool not in self.ribbon_tools and tool != 'memo': tool = fallback
-        if self._analysis_stale and tool in ('results', 'quant'): tool = 'marker'
+        if self._analysis_stale and tool in ('results', 'quant_load', 'quant'): tool = 'marker'
         if tool == 'memo':
             stage = saved.get('stage', 0)
-            if isinstance(stage, int) and 0 <= stage < 4:
+            if isinstance(stage, int) and 0 <= stage < 5:
                 if saved.get('layout') != 2: stage = min(3, stage+1)
                 self.ribbon.set_stage(stage)
         self._select_ribbon_tool(tool)
@@ -853,6 +857,8 @@ class FileIOMixin:
                     "band_sensitivity": project_band_sensitivity(ap),
                     "lane_sensitivity": ap.get('lane_sensitivity', 50),
                     "quant_method": ap.get('quant_method', 'peak_area'),
+                    "equal_load": bool(ap.get('equal_load', False)),
+                    "equal_load_ul": float(ap.get('equal_load_ul', 10.0)),
                     "lane_xrange": ap.get('lane_xrange'),
                     "distance": ap.get("distance", 6),
                     "band_threshold": ap.get("band_threshold", 40),

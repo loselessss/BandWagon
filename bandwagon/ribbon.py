@@ -64,7 +64,7 @@ class RibbonMixin:
         self.ribbon.setUsesScrollButtons(False); self.ribbon.setElideMode(Qt.ElideRight)
         self.ribbon.setStyleSheet(self._tabs_css() + 'QTabBar::tab{padding:8px 12px;}')
         self.ribbon_strips = []; self.ribbon_tools = {}
-        self._ribbon_last = {0: 'files', 1: 'rotate', 2: 'range', 3: 'marker'}
+        self._ribbon_last = {0: 'files', 1: 'rotate', 2: 'range', 3: 'marker', 4: 'quant_load'}
         self._lane_last_tool = 'range'
         self._active_tool = 'rotate'; self._switching_tool = False
         def action(key, label, symbol, fn): return (key, label, symbol, fn, False)
@@ -81,22 +81,24 @@ class RibbonMixin:
         self.ribbon.addTab(self.home_strip, icon('home'), tr('home_tab'))
         self.ribbon.setTabToolTip(0, tr('workflow_empty_hint'))
         pages = [
-            ('workflow_files', [action('open','dlg_open_title','open',self.open_anything),
+            ('0', 'workflow_files', [action('open','dlg_open_title','open',self.open_anything),
                 action('paste','toolbar_paste','paste',self.paste_image),
                 action('copy','toolbar_copy_result','copy',self.copy_image),
                 action('image','toolbar_save_result','save',self.save_image),
                 action('csv','toolbar_export_csv','download',self.export_csv),
                 action('western','menu_western','open',lambda: None)]),
-            ('workflow_prepare', [setting(k, label, sym) for k,label,sym in (
+            ('1', 'workflow_prepare', [setting(k, label, sym) for k,label,sym in (
                 ('rotate','tool_orientation','rotate'),('crop','tool_crop','crop'),
                 ('bow','tool_shape','curve'),('brightness','tool_brightness','adjust'),('curve','tool_curve','curve'))]
                 + [action('invert','tool_invert','color',self._invert_ribbon_colors),
                    setting('repair','tool_repair','adjust')]),
-            ('workflow_lanes', [setting(k, 'tool_lane_adjust' if k == 'manual_lanes' else 'tool_'+k, sym) for k,sym in (
+            ('2', 'workflow_lanes', [setting(k, 'tool_lane_adjust' if k == 'manual_lanes' else 'tool_'+k, sym) for k,sym in (
                 ('range','crop'),('manual_lanes','lanes'),('lane_list','memo'))]),
-            ('workflow_analysis', [setting('marker','workflow_marker','analysis'),
-                setting('results','tool_results','analysis'), setting('quant','tab_std','quant')])]
-        category_icons = ('open', 'adjust', 'lanes', 'analysis')
+            ('3-1', 'workflow_analysis', [setting('marker','workflow_marker','analysis'),
+                setting('results','tool_results','analysis')]),
+            ('3-2', 'workflow_quant', [setting('quant_load','tool_quant_load','quant'),
+                setting('quant','tab_std','quant')])]
+        category_icons = ('open', 'adjust', 'lanes', 'analysis', 'quant')
         existing_tips = {
             'prepare_copy': 'toolbar_copy_result_tip',
             'save': 'toolbar_project_save_tip', 'save_as': 'toolbar_project_save_as_tip',
@@ -105,11 +107,11 @@ class RibbonMixin:
             'undo': 'toolbar_undo_tip', 'redo': 'toolbar_redo_tip',
             'marker_presets': 'marker_preset_btn_tip', 'invert': 'invert_hint',
         }
-        for index, (title, commands) in enumerate(pages):
-            strip = ToolStrip(commands); self.ribbon.addTab(strip, f'{index}  {tr(title)}'); self.ribbon_strips.append(strip)
+        for index, (num, title, commands) in enumerate(pages):
+            strip = ToolStrip(commands); self.ribbon.addTab(strip, f'{num}  {tr(title)}'); self.ribbon_strips.append(strip)
             self.ribbon.setTabIcon(index + 1, icon(category_icons[index]))
             self.ribbon.setTabToolTip(index + 1, tr(('workflow_file_tip','workflow_prepare_hint',
-                                                'workflow_lanes_hint','workflow_marker_hint')[index]))
+                                                'workflow_lanes_hint','workflow_marker_hint','quant_workflow_hint')[index]))
             for key, _, _, _, selectable in commands:
                 if selectable: self.ribbon_tools[key] = (index, strip.buttons[key])
                 strip.buttons[key].setToolTip(tr(existing_tips.get(key, 'ribbon_tip_' + key)))
@@ -224,12 +226,12 @@ class RibbonMixin:
         calibrated = fresh and any(lane.kind == 'marker' and
             sum(value is not None and value > 0 for value in lane.mw) >= 2 for lane in self.lanes)
         tool = self._active_tool
-        hints = ('workflow_file_tip', 'workflow_prepare_hint', 'workflow_lanes_hint', 'workflow_marker_hint')
+        hints = ('workflow_file_tip', 'workflow_prepare_hint', 'workflow_lanes_hint', 'workflow_marker_hint', 'quant_workflow_hint')
         hint = hints[stage]
         if not image: hint = 'workflow_empty_hint'
         elif tool == 'crop': hint = 'workflow_crop_hint'
         elif stage == 2 and tool != 'range' and not self.lanes: hint = 'workflow_define_hint'
-        elif stage == 3 and getattr(self, '_analysis_stale', False):
+        elif stage in (3, 4) and getattr(self, '_analysis_stale', False):
             hint = 'workflow_redetect_here' if tool == 'marker' else 'workflow_stale_hint'
         elif tool == 'marker' and not detected: hint = 'workflow_detect_hint'
         elif tool == 'results': hint = 'workflow_results_hint'
@@ -242,11 +244,17 @@ class RibbonMixin:
             'lane_list': ('workflow_to_marker', bool(self.lanes)),
             'marker': ('workflow_to_results', fresh),
         }.get(tool, (('workflow_to_prepare', image), ('workflow_to_lanes', image),
-                     ('workflow_to_marker', bool(self.lanes)), ('toolbar_copy_result', image))[stage])
+                     ('workflow_to_marker', bool(self.lanes)), ('toolbar_copy_result', image),
+                     ('quant_to_results', image))[stage])
         self.workflow_next.setText(tr(next_step))
         self.workflow_next.setEnabled(enabled)
         self.workflow_next.setToolTip(tr(next_step if enabled else hint))
-        if stage == 3 and getattr(self, '_active_tool', '') == 'quant':
+        if stage == 4 and getattr(self, '_active_tool', '') == 'quant_load':
+            self.workflow_hint.setText(tr('quant_load_workflow_hint' if image else 'workflow_empty_hint'))
+            self.workflow_next.setText(tr('workflow_to_quant'))
+            self.workflow_next.setEnabled(image)
+            self.workflow_next.setToolTip(tr('workflow_to_quant' if image else 'workflow_empty_hint'))
+        if stage == 4 and getattr(self, '_active_tool', '') == 'quant':
             quant_hint = ('workflow_empty_hint' if not image else
                           'workflow_stale_hint' if getattr(self, '_analysis_stale', False) else
                           'quant_bsa_enter_hint' if any(self._bsa_pending(lane) for lane in self.lanes) else
@@ -303,7 +311,8 @@ class RibbonMixin:
                 self.gel.update()
             return
         next_tool = {'files': 'rotate', 'range': 'manual_lanes', 'manual_lanes': 'lane_list',
-                     'lane_list': 'marker', 'marker': 'results', 'quant': 'results'}.get(self._active_tool)
+                     'lane_list': 'marker', 'marker': 'results',
+                     'quant_load': 'quant', 'quant': 'results'}.get(self._active_tool)
         if next_tool: self._select_ribbon_tool(next_tool)
         elif stage == 1: self._select_ribbon_tool('range')
         elif stage == 3: self.copy_image()
@@ -312,7 +321,7 @@ class RibbonMixin:
     def _workflow_go_back(self):
         previous = {'rotate': 'files', 'range': 'rotate', 'manual_lanes': 'range',
                     'lane_list': 'manual_lanes', 'marker': 'lane_list',
-                    'results': 'marker', 'quant': 'results'}.get(self._active_tool)
+                    'results': 'marker', 'quant_load': 'results', 'quant': 'quant_load'}.get(self._active_tool)
         if previous: self._select_ribbon_tool(previous)
         else: self.ribbon.set_stage(max(0, self.ribbon.current_stage()-1))
 
@@ -432,9 +441,10 @@ class RibbonMixin:
                 self._lane_last_tool = name
                 self.tabs.setCurrentIndex(1); self._show_lane_tool(name)
             else:
-                self.tabs.setCurrentIndex({'results': 2, 'quant': 3, 'memo': 4, 'files': 5}[name])
+                self.tabs.setCurrentIndex({'results': 2, 'quant': 3, 'memo': 4, 'files': 5, 'quant_load': 6}[name])
             self._on_tab_changed(self.tabs.currentIndex())
             if selected in self.lanes: self.gel.selected_lane = selected
+            if name == 'quant_load': self._refresh_load_table()
             if name == 'quant': self._focus_pending_bsa_lane()
             title = {'memo':'project_memo_label','files':'workflow_files'}.get(name)
             self.settings_title.setText(tr(title) if title else self.ribbon_tools[name][1].text())
@@ -451,5 +461,5 @@ class RibbonMixin:
     def _sync_ribbon_from_tab(self, index):
         if not hasattr(self, 'ribbon') or self._switching_tool: return
         name = {0: self._ribbon_last.get(1, 'rotate'), 1: self._lane_last_tool,
-                2: 'results', 3: 'quant', 4: 'memo', 5: 'files'}[index]
+                2: 'results', 3: 'quant', 4: 'memo', 5: 'files', 6: 'quant_load'}[index]
         if name != self._active_tool: self._select_ribbon_tool(name)
