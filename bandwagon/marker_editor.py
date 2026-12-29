@@ -9,6 +9,7 @@ from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QComboBox, QLabe
                              QSizePolicy, QDoubleSpinBox)
 from .imaging import pil_to_pixmap
 from .i18n import tr
+from .widgets import CleanDoubleSpinBox
 
 
 def aligned_values(series, count, band, ref):
@@ -71,7 +72,7 @@ class MarkerEditor(QWidget):
                                          min(win._orig.height,int(peak)+radius+1)))
                 label.setPixmap(pil_to_pixmap(region).scaled(86,27,Qt.KeepAspectRatio,Qt.SmoothTransformation))
                 self.table.setCellWidget(i, 0, label)
-                spin = QDoubleSpinBox()
+                spin = CleanDoubleSpinBox()
                 spin.setRange(0, 1000000)
                 spin.setDecimals(2)
                 spin.setSpecialValueText('—')
@@ -220,15 +221,33 @@ class MarkerEditor(QWidget):
         if not self.n:
             return
         painter.save()
+        font = painter.font()
+        font.setBold(True)
+        painter.setFont(font)
+        fm = painter.fontMetrics()
         left, right = gel._ix_to_wx(self.lane.x1), gel._ix_to_wx(self.lane.x2)
         for i, value in enumerate(self.values()):
             y = round(gel._iy_to_wy(float(self.lane.peaks[i])))
-            color = QColor(self.color.currentData() if i == self.anchor else '#7eeaff')
-            painter.setPen(QPen(color, 3 if i == self.anchor else 1))
+            is_anchor = (i == self.anchor)
+            line_color = QColor(self.color.currentData()) if is_anchor else QColor('#ffffff' if value else '#cbd5e1')
+            accent = QColor(self.color.currentData()) if is_anchor else QColor(self.lane.color)
+            painter.setPen(QPen(QColor(0, 0, 0, 180 if is_anchor else 150), 5 if is_anchor else 4))
+            painter.drawLine(round(left), y, round(right), y)
+            painter.setPen(QPen(line_color, 3 if is_anchor else 2,
+                                Qt.SolidLine if (is_anchor or value) else Qt.DashLine))
             painter.drawLine(round(left), y, round(right), y)
             text = f'{value:g}' if value else '—'
-            width = painter.fontMetrics().horizontalAdvance(text)+8
-            x = round(right+2 if right+width+2 < gel.width() else left-width-2)
-            painter.fillRect(x,y-9,width,18,QColor('#17212b'))
-            painter.drawText(x,y-9,width,18,Qt.AlignCenter,text)
+            width = fm.horizontalAdvance(text) + 10
+            if right + width + 4 < gel.width():
+                x = round(right + 4)
+                tick_a, tick_b = round(right), x
+            else:
+                x = round(left - width - 4)
+                tick_a, tick_b = x + width, round(left)
+            painter.setPen(QPen(accent, 1.5 if is_anchor else 1))
+            painter.drawLine(tick_a, y, tick_b, y)
+            painter.setBrush(QColor(18, 22, 28, 235))
+            painter.drawRect(x, y - 9, width, 18)
+            painter.setPen(QColor(self.color.currentData()) if is_anchor else QColor('#ffffff' if value else '#9aa4b2'))
+            painter.drawText(x, y - 9, width, 18, Qt.AlignCenter, text)
         painter.restore()

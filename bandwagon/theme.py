@@ -34,7 +34,12 @@ CH_COLOR = {
 }
 
 LANE_PALETTE = [
-    QColor(63, 180, 230), QColor(244, 115, 127), QColor(90, 209, 154),
-    QColor(240, 190, 90), QColor(180, 140, 240), QColor(80, 200, 200),
-    QColor(240, 150, 90), QColor(150, 210, 90),
+    QColor(255, 196, 61),   # Amber Gold (Lane 0 / Marker)
+    QColor(255, 107, 122),  # Coral Rose
+    QColor(74, 222, 128),   # Mint Green
+    QColor(255, 146, 72),   # Tangerine Orange
+    QColor(232, 121, 249),  # Orchid Magenta
+    QColor(190, 242, 100),  # Lime Yellow
+    QColor(255, 118, 178),  # Hot Pink
+    QColor(192, 132, 252),  # Soft Violet
 ]

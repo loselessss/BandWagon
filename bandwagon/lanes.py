@@ -11,11 +11,12 @@ _replay_history)에 함께 기록된다 — _commit_lanes()가 "lanes" 연산을
 import numpy as np
 from dataclasses import asdict
 from PyQt5.QtWidgets import (
-    QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView,
+    QApplication, QComboBox, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QHeaderView,
     QInputDialog, QLabel, QPushButton, QSpinBox, QTableWidget,
     QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QScrollArea, QToolButton,
     QStyledItemDelegate, QLineEdit, QSizePolicy, QListView, QDoubleSpinBox, QSlider, QTabBar,
 )
+from PyQt5.QtGui import QColor
 from PyQt5.QtCore import Qt, QTimer, QEvent, QSize, pyqtSignal
 
 from .i18n import tr
@@ -25,7 +26,7 @@ from .theme import *
 from .models import Lane, band_prominence
 from .lane_geometry import (valid_lane_spans, regular_lane_spans, signal_lane_spans,
                             resize_lane_spans, marker_grid_spans, global_lane_partition)
-from .widgets import StdCurveView, FineSlider
+from .widgets import StdCurveView, FineSlider, CleanDoubleSpinBox
 from .checkbox import TickCheckBox
 from .dialogs import MarkerPresetManager, _dialog_style, _no_help_button
 from .marker_editor import MarkerEditor
@@ -285,8 +286,7 @@ class LanesMixin:
             lambda expanded: details_toggle.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow))
         f = QFormLayout(det_box)
         f.setRowWrapPolicy(QFormLayout.WrapLongRows)
-        self.sp_prom = QDoubleSpinBox()
-        self.sp_prom.setDecimals(2)  # Preserve pre-2.13 sensitivity on project load.
+        self.sp_prom = QSpinBox()
         self.sp_prom.setRange(1, 100); self.sp_prom.setValue(50)
         self.sp_prom.setStyleSheet(self._spin_css())
         self.sp_prom.setToolTip(tr("sensitivity_tip"))
@@ -323,7 +323,7 @@ class LanesMixin:
         for key, low, high, step in (('center_shift', 0, 100, .5), ('min_width', .5, 1000, .5),
                                      ('max_width', 0, 10000, .5), ('min_r2', 0, 1, .05),
                                      ('robust_percent', 1, 100, 1), ('mix_percent', -1, 100, 1)):
-            spin = QDoubleSpinBox()
+            spin = CleanDoubleSpinBox()
             spin.setDecimals(3 if key == 'min_r2' else 0 if key.endswith('_percent') else 1)
             spin.setRange(low, high); spin.setSingleStep(step); spin.setValue(getattr(defaults, key))
             if key != 'min_r2': spin.setSuffix(' %' if key.endswith('_percent') else ' px')
@@ -807,6 +807,38 @@ class LanesMixin:
         page = self._new_page()
         v = QVBoxLayout(page); v.setContentsMargins(10, 10, 10, 10); v.setSpacing(8)
         self._quant_candidates = {}
+        self.quant_result_card = QFrame()
+        self.quant_result_card.setStyleSheet(
+            f"QFrame{{background:{INK3};border:1px solid {LINE2};border-radius:6px;}}"
+            "QLabel{background:transparent;border:none;}"
+        )
+        card_layout = QVBoxLayout(self.quant_result_card)
+        card_layout.setContentsMargins(8, 8, 8, 8)
+        card_layout.setSpacing(6)
+        card_header = QHBoxLayout()
+        result_title = QLabel(tr('quant_result_title'))
+        result_title.setStyleSheet(f"color:{CYAN};font-size:12px;font-weight:600;")
+        card_header.addWidget(result_title)
+        card_header.addStretch()
+        self.quant_copy_result = QPushButton(tr('quant_copy_result'))
+        self.quant_copy_result.setStyleSheet(self._btn_css())
+        self.quant_copy_result.setEnabled(False)
+        self.quant_copy_result.clicked.connect(self._copy_quant_result)
+        card_header.addWidget(self.quant_copy_result)
+        card_layout.addLayout(card_header)
+        self.std_label = QLabel(tr("std_label_placeholder"))
+        self.std_label.setTextFormat(Qt.PlainText)
+        self.std_label.setStyleSheet(f"color:{MUTE};font-size:11px;")
+        self.std_label.setWordWrap(True)
+        self.std_label.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.std_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        card_layout.addWidget(self.std_label)
+        self.std_view = StdCurveView()
+        self.std_view.setMinimumHeight(145)
+        self.std_view.setMaximumHeight(175)
+        self.std_view.hide()
+        card_layout.addWidget(self.std_view)
+        v.addWidget(self.quant_result_card)
         self.quant_lane_combo = QComboBox(); self.quant_lane_combo.setStyleSheet(self._combo_css())
         self.quant_lane_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.quant_lane_combo.setMinimumContentsLength(8)
@@ -823,13 +855,13 @@ class LanesMixin:
         self.quant_method.currentIndexChanged.connect(lambda _: self._compute_std())
         self.quant_review = QTableWidget(0, 4)
         self.quant_review.setHorizontalHeaderLabels([tr(k) for k in
-            ('quant_review_lane', 'quant_review_status', 'quant_review_mw', 'quant_review_signal')])
+            ('quant_review_lane', 'quant_review_status_mw', 'quant_review_signal', 'quant_review_est')])
         self.quant_review.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.quant_review.verticalHeader().hide()
         self.quant_review.setEditTriggers(QTableWidget.NoEditTriggers)
         self.quant_review.setSelectionBehavior(QTableWidget.SelectRows)
         self.quant_review.setSelectionMode(QTableWidget.SingleSelection)
-        self.quant_review.setMinimumHeight(172)
+        self.quant_review.setMinimumHeight(156)
         self.quant_review.cellClicked.connect(self._focus_quant_row)
         v.addWidget(self.quant_review)
         self.quant_confirm = QPushButton(tr('quant_confirm'))
@@ -851,35 +883,41 @@ class LanesMixin:
         self.quant_band_details = QLabel(); self.quant_band_details.setWordWrap(True)
         v.addWidget(self.quant_band_details)
         form = QFormLayout(); form.setRowWrapPolicy(QFormLayout.WrapLongRows)
-        self.bsa_concentration = QDoubleSpinBox()
-        self.bsa_load = QDoubleSpinBox()
+        self.bsa_concentration = CleanDoubleSpinBox()
+        self.bsa_load = CleanDoubleSpinBox()
         for spin, label in ((self.bsa_concentration, 'BSA (mg/mL)'), (self.bsa_load, 'V (µL)')):
             spin.setDecimals(4); spin.setRange(-1, 10000); spin.setSpecialValueText(tr('quant_unrecorded'))
             spin.setValue(-1)
             form.addRow(label, spin)
             spin.valueChanged.connect(self._refresh_bsa_amount)
         v.addLayout(form)
-        self.quant_amount = QDoubleSpinBox(); self.quant_amount.setRange(0, 100000000)
+        self.quant_amount = CleanDoubleSpinBox(); self.quant_amount.setRange(0, 100000000)
         self.quant_amount.setDecimals(8); self.quant_amount.setValue(1)
         self.quant_amount.setReadOnly(True)
         self.quant_amount.setSuffix(' μg'); self.quant_amount.setStyleSheet(self._spin_css())
         self.quant_amount.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.quant_amount.setToolTip(tr('quant_amount_tip'))
         form.addRow(tr('quant_mass'), self.quant_amount)
+        btn_row = QHBoxLayout()
         self.quant_apply = QPushButton(tr('quant_assign')); self.quant_apply.setStyleSheet(self._btn_css())
+        self.quant_apply.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.quant_apply.setToolTip(tr('quant_assign_tip'))
-        self.quant_apply.clicked.connect(lambda: self._set_quant_standard(True)); v.addWidget(self.quant_apply)
+        self.quant_apply.clicked.connect(lambda: self._set_quant_standard(True))
         self.quant_remove = QPushButton(tr('quant_remove')); self.quant_remove.setStyleSheet(self._btn_css())
+        self.quant_remove.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.quant_remove.setToolTip(tr('quant_remove_tip'))
-        self.quant_remove.clicked.connect(lambda: self._set_quant_standard(False)); v.addWidget(self.quant_remove)
+        self.quant_remove.clicked.connect(lambda: self._set_quant_standard(False))
+        btn_row.addWidget(self.quant_apply, 1)
+        btn_row.addWidget(self.quant_remove, 1)
+        v.addLayout(btn_row)
         self.quant_sample_box = QGroupBox(tr('quant_sample_inputs'))
         self.quant_sample_box.setCheckable(True); self.quant_sample_box.setChecked(False)
         sample_body = QWidget(self.quant_sample_box)
         sample_form = QFormLayout(sample_body); sample_form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         sample_form.setContentsMargins(0, 0, 0, 0)
-        self.quant_load = QDoubleSpinBox(); self.quant_load.setDecimals(4)
+        self.quant_load = CleanDoubleSpinBox(); self.quant_load.setDecimals(4)
         self.quant_load.setRange(0, 10000); self.quant_load.setSpecialValueText(tr('quant_unrecorded'))
-        self.quant_dilution = QDoubleSpinBox(); self.quant_dilution.setDecimals(4)
+        self.quant_dilution = CleanDoubleSpinBox(); self.quant_dilution.setDecimals(4)
         self.quant_dilution.setRange(0, 1000000); self.quant_dilution.setSpecialValueText(tr('quant_unrecorded'))
         self.quant_group = QLineEdit()
         self.quant_group.setPlaceholderText(tr('quant_group_hint'))
@@ -895,13 +933,12 @@ class LanesMixin:
         sample_body.hide()
         self.quant_sample_box.toggled.connect(sample_body.setVisible)
         v.addWidget(self.quant_sample_box)
-        self.std_view = StdCurveView(); v.addWidget(self.std_view, 1)
-        self.std_label = QLabel(tr("std_label_placeholder"))
-        self.std_label.setTextFormat(Qt.PlainText)
-        self.std_label.setStyleSheet(f"color:{MUTE};font-size:11px;"); self.std_label.setWordWrap(True)
-        self.std_label.setAlignment(Qt.AlignCenter)
-        v.addWidget(self.std_label)
+        v.addStretch()
         self._add_tab(page, tr("tab_std"))
+
+    def _copy_quant_result(self):
+        QApplication.clipboard().setText(self.std_label.text())
+        self.status.showMessage(tr('quant_result_copied'))
 
     def _sync_quant_controls(self):
         if not hasattr(self, 'quant_lane_combo'): return
@@ -1066,7 +1103,7 @@ class LanesMixin:
             self.gel.selected_lane = lane
             self._on_gel_lane_selected(lane)
 
-    def _refresh_quant_review(self):
+    def _refresh_quant_review(self, estimates=None):
         table = self.quant_review
         table.setRowCount(0)
         for lane in sorted((l for l in self.lanes if l.kind in ('sample','bsa')), key=lambda l: l.kind != 'bsa'):
@@ -1075,16 +1112,27 @@ class LanesMixin:
             if lane.kind == 'bsa':
                 name = f'{lane.name}\n' + (tr('quant_bsa_unentered') if self._bsa_pending(lane)
                                            else f'{lane.bsa_amount:g} µg')
-            table.setRowHeight(row, 42 if lane.kind == 'bsa' else 30)
             i = self._quant_preview_index(lane)
+            status = tr(self._quant_band_state(lane))
+            mw_txt = '—' if i is None else self._quant_mw_text(lane, i)
+            status_mw = f'{status}\n{mw_txt}' if (i is not None and mw_txt != '—') else status
             vals = lane.peak_volume if self.quant_method.currentData() == 'raw' else lane.peak_area
-            cells = (name, tr(self._quant_band_state(lane)), '—' if i is None else self._quant_mw_text(lane, i),
-                     '—' if i is None or vals is None or i >= len(vals) or not np.isfinite(vals[i]) else f'{vals[i]:.1f}')
+            sig_txt = '—' if i is None or vals is None or i >= len(vals) or not np.isfinite(vals[i]) else f'{vals[i]:.1f}'
+            if lane.kind == 'bsa':
+                est_txt = tr('quant_review_std_tag')
+            elif estimates and lane in estimates:
+                est_txt = estimates[lane]
+            else:
+                est_txt = '—'
+            cells = (name, status_mw, sig_txt, est_txt)
+            table.setRowHeight(row, 42 if any('\n' in c for c in cells) else 30)
             for c, value in enumerate(cells):
                 item = QTableWidgetItem(value)
                 if c == 0:
                     item.setToolTip(value)
                     item.setData(Qt.UserRole, lane)
+                elif c == 3 and estimates and lane in estimates and value not in ('—', tr('quant_outside')):
+                    item.setForeground(QColor(CYAN))
                 table.setItem(row, c, item)
             if lane is self.gel.selected_lane: table.selectRow(row)
         self.quant_confirm.setEnabled(bool(self._quant_candidates) and not getattr(self, '_analysis_stale', False))
@@ -2085,49 +2133,55 @@ class LanesMixin:
         return True
 
     def _compute_std(self):
-        self._refresh_quant_review()
         metric = self.quant_method.currentText()
         if self.quant_method.currentData() == 'peak_area':
             metric += ' · ' + self.peak_area_method.currentText() + ' · ' + self.peak_integral_method.currentText()
         self.std_view.metric_label = metric
+
+        def _reset_result(message):
+            self.std_view.clear()
+            self.std_view.hide()
+            self.std_label.setStyleSheet(f"color:{MUTE};font-size:11px;")
+            self.std_label.setText(message)
+            self.quant_copy_result.setEnabled(False)
+            self._refresh_quant_review(None)
+
         if getattr(self, '_analysis_stale', False):
-            self.std_view.clear(); self.std_label.setText(tr('workflow_stale_hint'))
+            _reset_result(tr('workflow_stale_hint'))
             return
         if self._quant_candidates:
-            self.std_view.clear(); self.std_label.setText(tr('quant_review_pending'))
+            _reset_result(tr('quant_review_pending'))
             return
         bsa = [lane for lane in self.lanes if lane.kind == "bsa"]
         pending = [lane.name for lane in bsa if self._bsa_pending(lane)]
         if pending:
-            self.std_view.clear()
-            self.std_label.setText(tr('quant_bsa_pending', lanes=', '.join(pending)))
+            _reset_result(tr('quant_bsa_pending', lanes=', '.join(pending)))
             return
         vols = [self._selected_volume(lane) for lane in bsa]
         missing = [lane.name for lane, value in zip(bsa, vols) if value is None]
         if missing:
-            self.std_view.clear()
-            self.std_label.setText(tr('quant_missing_standard', lanes=', '.join(missing)))
+            _reset_result(tr('quant_missing_standard', lanes=', '.join(missing)))
             return
         if len(bsa) < 2:
-            self.std_view.clear()
-            self.std_label.setText(tr("std_need_more_lanes"))
+            _reset_result(tr("std_need_more_lanes"))
             return
         amounts = [l.bsa_amount for l in bsa]
         if (not np.all(np.isfinite(vols)) or not np.all(np.isfinite(amounts))
                 or min(amounts) < 0 or np.ptp(vols) <= 0 or np.ptp(amounts) <= 0):
-            self.std_view.clear(); self.std_label.setText(tr('quant_invalid_standards'))
+            _reset_result(tr('quant_invalid_standards'))
             return
         from scipy.stats import linregress
         # Fit measured signal against known loaded mass, then invert for samples.
         response, baseline, r, _, _ = linregress(amounts, vols)
         # RawIntDen sums native brightness; darker bands may have less signal.
         if not np.isfinite(response) or response == 0 or (response < 0 and self.quant_method.currentData() != 'raw'):
-            self.std_view.clear(); self.std_label.setText(tr('quant_nonpositive'))
+            _reset_result(tr('quant_nonpositive'))
             return
         slope, icept = 1 / response, -baseline / response
         r2 = r ** 2
         self.std_view.set_fit(vols, amounts, slope, icept, r2)
         est_lines = []
+        estimates = {}
         by_group = {}
         for lane in self.lanes:
             if lane.kind != "sample" or lane.peak_volume is None: continue
@@ -2137,20 +2191,25 @@ class LanesMixin:
                 continue
             if not min(vols) <= tot <= max(vols):
                 est_lines.append(f"{lane.name}: " + tr('quant_outside'))
+                estimates[lane] = tr('quant_outside')
                 continue
             est = slope * tot + icept
             if not min(amounts) - 1e-10 <= est <= max(amounts) + 1e-10:
                 est_lines.append(f"{lane.name}: " + tr('quant_outside'))
+                estimates[lane] = tr('quant_outside')
                 continue
             line = tr("std_sample_est_line", name=lane.name, est=est)
+            est_cell = f'{est:.2f} μg'
             if (lane.quant_load is not None and lane.quant_dilution is not None
                     and np.isfinite(lane.quant_load) and np.isfinite(lane.quant_dilution)
                     and lane.quant_load > 0 and lane.quant_dilution >= 1):
                 conc = est * lane.quant_dilution / lane.quant_load
                 line += ' · ' + tr('quant_stock_conc', conc=conc)
+                est_cell += f'\n{conc:.3g} mg/mL'
                 if lane.quant_group and conc > 0:
                     by_group.setdefault(lane.quant_group, []).append(conc)
             est_lines.append(line)
+            estimates[lane] = est_cell
         txt = tr("std_curve_summary", metric=metric, r2=r2, slope=slope, icept=icept)
         if len(set(amounts)) == 2:
             txt += "\n" + tr('quant_two_levels')
@@ -2161,7 +2220,11 @@ class LanesMixin:
                 txt += "\n" + tr('quant_dilution_spread', group=group, count=len(concentrations),
                                   low=min(concentrations), high=max(concentrations),
                                   ratio=max(concentrations)/min(concentrations))
+        self.std_label.setStyleSheet(f"color:{INKT};font-size:11px;")
         self.std_label.setText(txt)
+        self.std_view.show()
+        self.quant_copy_result.setEnabled(True)
+        self._refresh_quant_review(estimates)
 
     def _refresh_results(self):
         count = sum(len(l.peaks) for l in self.lanes if l.kind != 'hidden' and l.peaks is not None)

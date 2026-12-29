@@ -1217,7 +1217,7 @@ class GeometryMixin:
 
             ap = snapshot.get("analysis_params") or {}
             self.chk_mw_extrapolate.setChecked(bool(snapshot.get('mw_extrapolate', False)))
-            self.sp_prom.setValue(float(ap.get("band_sensitivity", 50)))
+            self.sp_prom.setValue(int(round(float(ap.get("band_sensitivity", 50)))))
             self.sp_lane_sensitivity.setValue(int(ap.get('lane_sensitivity', 50)))
             self.quant_method.setCurrentIndex(int(ap.get('quant_method') == 'raw'))
             if self._orig is not None:

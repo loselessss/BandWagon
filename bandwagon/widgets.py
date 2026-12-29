@@ -957,19 +957,35 @@ class GelView(CropToolMixin, QWidget):
                 continue
             x1 = self._ix_to_wx(lane.x1); x2 = self._ix_to_wx(lane.x2)
             selected = lane is self.selected_lane or (self.selected_band is not None and self.selected_band[0] is lane)
-            col = QColor(CYAN if selected else MUTE) if self.focus_overlay else QColor(lane.color)
-            if not self.focus_overlay or selected:
-                fill = QColor(col); fill.setAlpha(10 if self.focus_overlay else 40)
+            editing_marker = getattr(getattr(self, 'marker_editor', None), 'lane', None) is lane
+            if self.focus_overlay:
+                if selected:
+                    fill = QColor(255, 255, 255, 14)
+                    qp.fillRect(QRectF(x1, r.top(), x2 - x1, r.height()), fill)
+                    col = QColor(255, 255, 255, 235)
+                    qp.setPen(QPen(QColor(0, 0, 0, 140), 4))
+                    qp.drawRect(QRectF(x1, r.top(), x2 - x1, r.height()))
+                    qp.setPen(QPen(col, 2))
+                    qp.drawRect(QRectF(x1, r.top(), x2 - x1, r.height()))
+                else:
+                    col = QColor(MUTE)
+                    col.setAlpha(165)
+                    qp.setPen(QPen(col, 1.5))
+                    qp.drawRect(QRectF(x1, r.top(), x2 - x1, r.height()))
+            else:
+                col = QColor(lane.color)
+                fill = QColor(col); fill.setAlpha(40)
                 qp.fillRect(QRectF(x1, r.top(), x2 - x1, r.height()), fill)
-            col.setAlpha(230 if selected or not self.focus_overlay else 175)
-            qp.setPen(QPen(col, 2))
-            qp.drawRect(QRectF(x1, r.top(), x2 - x1, r.height()))
-            if lane is self.selected_lane and not self.focus_overlay:
-                qp.setPen(QPen(QColor(255, 255, 255), 3))
+                col.setAlpha(230)
+                qp.setPen(QPen(col, 2))
                 qp.drawRect(QRectF(x1, r.top(), x2 - x1, r.height()))
+                if lane is self.selected_lane:
+                    qp.setPen(QPen(QColor(255, 255, 255), 3))
+                    qp.drawRect(QRectF(x1, r.top(), x2 - x1, r.height()))
             if self.mode == "lane":
                 # 레인 모드에서는 좌우 경계를 드래그 핸들처럼 두껍게 강조
-                handle = QPen(col if self.focus_overlay else QColor(255, 255, 255), 2 if self.focus_overlay else 3)
+                handle_col = QColor(255, 255, 255) if (not self.focus_overlay or selected) else col
+                handle = QPen(handle_col, 2 if self.focus_overlay else 3)
                 qp.setPen(handle)
                 qp.drawLine(QPointF(x1, r.top()), QPointF(x1, r.bottom()))
                 qp.drawLine(QPointF(x2, r.top()), QPointF(x2, r.bottom()))
@@ -985,22 +1001,33 @@ class GelView(CropToolMixin, QWidget):
                         wy = self._iy_to_wy(float(py))
                         is_sel = self.selected_band == (lane, j)
                         candidate = (lane, j) in self.quant_candidates
-                        band_color = QColor(LIME if candidate else CYAN if self.focus_overlay and selected else lane.color)
-                        band_color.setAlpha(220)
-                        qp.setPen(QPen(band_color, 3 if is_sel or candidate else 2,
-                                      Qt.DashLine if candidate else Qt.SolidLine))
+                        band_color = QColor(LIME if candidate else lane.color)
+                        band_color.setAlpha(210 if (self.focus_overlay and not selected and not candidate and not is_sel) else 240)
+                        if is_sel and not candidate:
+                            qp.setPen(QPen(QColor(0, 0, 0, 170), 5))
+                            qp.drawLine(QPointF(x1, wy), QPointF(x2, wy))
+                            qp.setPen(QPen(QColor('#ffffff'), 3))
+                        else:
+                            qp.setPen(QPen(band_color, 3 if candidate else 2,
+                                          Qt.DashLine if candidate else Qt.SolidLine))
                         qp.drawLine(QPointF(x1, wy), QPointF(x2, wy))
                 else:
                     for j, (top, bot) in enumerate(bounds):
                         wtop = self._iy_to_wy(float(top)); wbot = self._iy_to_wy(float(bot))
                         is_sel = self.selected_band == (lane, j)
-                        band_col = QColor(CYAN if selected else MUTE) if self.focus_overlay else QColor(lane.color)
-                        band_col.setAlpha((45 if is_sel else 15) if self.focus_overlay else (90 if is_sel else 60))
+                        band_col = QColor(lane.color)
+                        if self.focus_overlay:
+                            band_col.setAlpha(85 if is_sel else (38 if editing_marker else (48 if selected else 36)))
+                        else:
+                            band_col.setAlpha(95 if is_sel else 60)
                         qp.fillRect(QRectF(x1, wtop, x2 - x1, wbot - wtop), band_col)
-                        edge_color = QColor(CYAN if self.focus_overlay and selected else lane.color)
-                        edge_color.setAlpha(220)
-                        qp.setPen(QPen(edge_color, 3 if is_sel else 2))
+                        top_color = QColor(lane.color)
+                        top_color.setAlpha(175 if editing_marker and not is_sel else 245)
+                        qp.setPen(QPen(top_color, 3 if is_sel else (1.5 if editing_marker else 2), Qt.SolidLine))
                         qp.drawLine(QPointF(x1, wtop), QPointF(x2, wtop))
+                        bot_color = QColor(lane.color)
+                        bot_color.setAlpha(135 if editing_marker and not is_sel else 205)
+                        qp.setPen(QPen(bot_color, 2 if is_sel else 1.5, Qt.DashLine))
                         qp.drawLine(QPointF(x1, wbot), QPointF(x2, wbot))
                         candidate = (lane, j) in self.quant_candidates
                         if is_sel or candidate:
@@ -1028,7 +1055,8 @@ class GelView(CropToolMixin, QWidget):
                 if lane.kind == "marker": tag += " [M]"
                 elif lane.kind == "bsa":  tag += " [BSA]"
                 selected = lane is self.selected_lane or (self.selected_band is not None and self.selected_band[0] is lane)
-                qp.setPen(QColor(CYAN if selected else MUTE) if self.focus_overlay else QColor(lane.color))
+                header_col = QColor(lane.color) if selected else (QColor(INKT) if self.focus_overlay else QColor(lane.color))
+                qp.setPen(header_col)
                 qp.setFont(QFont("DejaVu Sans", 8, QFont.Normal if self.focus_overlay else QFont.Bold))
                 name_w = max(40, x2 - x1)
                 fm_name = qp.fontMetrics()
@@ -1051,9 +1079,9 @@ class GelView(CropToolMixin, QWidget):
                     name_h = min(natural.height(), fm_name.lineSpacing() * 3)
                     name_rect = QRectF(x1 + 2, r.top() + 2, name_w, name_h)
                     if self.focus_overlay:
-                        qp.setPen(QColor(0, 0, 0, 180))
+                        qp.setPen(QColor(0, 0, 0, 200))
                         qp.drawText(name_rect.translated(1, 1), Qt.TextWordWrap | Qt.AlignHCenter | Qt.AlignTop, tag)
-                        qp.setPen(QColor(CYAN if selected else INKT))
+                        qp.setPen(header_col)
                     qp.drawText(name_rect, Qt.TextWordWrap | Qt.AlignHCenter | Qt.AlignTop, tag)
                 if lane.peaks is None or getattr(getattr(self, 'marker_editor', None), 'lane', None) is lane:
                     continue
@@ -1158,8 +1186,10 @@ class GelView(CropToolMixin, QWidget):
                 delta = int(self._wpos_to_img(0, end_y)[1])-y
                 y, bottom = self.moved_bounds(lane, index, delta)
                 end_y = self._iy_to_wy(bottom)
-            qp.setPen(QPen(QColor(CYAN), 2))
-            qp.setBrush(QColor(0, 180, 255, 65))
+            drag_col = QColor(lane.color)
+            drag_fill = QColor(lane.color); drag_fill.setAlpha(70)
+            qp.setPen(QPen(drag_col, 2))
+            qp.setBrush(drag_fill)
             qp.drawRect(QRectF(QPointF(self._ix_to_wx(lane.x1), self._iy_to_wy(y)),
                                QPointF(self._ix_to_wx(lane.x2), end_y)).normalized())
             qp.setBrush(Qt.NoBrush)
@@ -1550,6 +1580,16 @@ class SliderRow(QWidget):
 
     def setValue(self, v): self.slider.setValue(v)
     def value(self): return self.slider.value()
+
+
+class CleanDoubleSpinBox(QDoubleSpinBox):
+    """QDoubleSpinBox that omits trailing fractional zeros (e.g. 50.00 -> 50, 0.5000 -> 0.5)."""
+    def textFromValue(self, value):
+        text = super().textFromValue(value)
+        dec = self.locale().decimalPoint()
+        if dec in text:
+            text = text.rstrip("0").rstrip(dec)
+        return text
 
 
 # ═══════════════════════════════════════════════════════════════════

@@ -13,6 +13,7 @@ from PyQt5.QtWidgets import QApplication
 from bandwagon.app import Analyzer
 from bandwagon.models import Lane
 from bandwagon.export_dialog import DEFAULT_OPTIONS, render_export
+from bandwagon.theme import LANE_PALETTE
 
 
 class CalmUiTest(unittest.TestCase):
@@ -54,7 +55,13 @@ class CalmUiTest(unittest.TestCase):
         self.assertFalse(self.win.profile_section.isVisible())
         self.win._select_ribbon_tool('manual_lanes')
         self.assertTrue(self.win.profile.isVisible())
-        self.assertTrue(self.win._layout_settings.value('view/profile_expanded', type=bool))
+        second = Analyzer()
+        try:
+            self.assertFalse(second.profile_toggle.isChecked())
+            self.assertFalse(second.profile.isVisible())
+        finally:
+            second._saved_snapshot = second._project_state_snapshot()
+            second.close()
 
     def test_optional_settings_expand_without_running_detection_or_losing_values(self):
         self.win._select_ribbon_tool('marker')
@@ -108,6 +115,130 @@ class CalmUiTest(unittest.TestCase):
                     y = round(gel._iy_to_wy(60 if style == 'line' else 50))
                     colors = [QColor(rendered.pixel(x, y + dy)).getRgb()[:3] for dy in (-1, 0, 1)]
                     self.assertTrue(any(color != (138, 150, 160) for color in colors))
+
+    def test_lane_palette_starts_with_warm_color(self):
+        first = LANE_PALETTE[0]
+        self.assertGreater(first.red(), 200)
+        self.assertGreater(first.red(), first.blue() + 100)
+
+    def test_selected_lane_border_and_band_roles_distinct_on_blue_gel(self):
+        self.win._orig = Image.new('RGB', (160, 120), (100, 145, 205))
+        self.win._after_load('blue.png')
+        lane = Lane(0, 20, 70)
+        lane.peaks = [45]
+        lane.peak_bounds = [(30, 60)]
+        self.win.lanes = [lane]
+        gel = self.win.gel
+        gel.set_lanes(self.win.lanes)
+        gel.focus_overlay = True
+        gel.show_guides = False
+        gel.band_display_style = 'area'
+        gel.selected_lane = lane
+        self.win._select_ribbon_tool('lane_list')
+        gel.repaint()
+        rendered = gel.grab().toImage()
+
+        bx = round(gel._ix_to_wx(lane.x1))
+        by = round(gel._iy_to_wy(90))
+        border_rgb = QColor(rendered.pixel(bx, by)).getRgb()[:3]
+        self.assertGreater(border_rgb[0], 200)
+        self.assertGreater(border_rgb[1], 200)
+        self.assertGreater(border_rgb[2], 200)
+
+        mx = round(gel._ix_to_wx(45))
+        top_y = round(gel._iy_to_wy(30))
+        top_rgb = max((QColor(rendered.pixel(mx, top_y + dy)).getRgb()[:3] for dy in (-1, 0, 1)),
+                      key=lambda c: c[0] - c[2])
+        self.assertGreater(top_rgb[0], 190)
+        self.assertGreater(top_rgb[1], 140)
+        self.assertLess(top_rgb[2], 150)
+
+        inside_rgb = QColor(rendered.pixel(mx, round(gel._iy_to_wy(45)))).getRgb()[:3]
+        gap_rgb = QColor(rendered.pixel(mx, round(gel._iy_to_wy(90)))).getRgb()[:3]
+        self.assertGreater(inside_rgb[0], gap_rgb[0] + 10)
+        self.assertLess(inside_rgb[2], gap_rgb[2] - 10)
+
+        bot_y = round(gel._iy_to_wy(60))
+        bot_found = False
+        for dx in range(-8, 9):
+            for dy in (-1, 0, 1):
+                c = QColor(rendered.pixel(mx + dx, bot_y + dy)).getRgb()[:3]
+                if c[0] > gap_rgb[0] + 25 and c[2] < gap_rgb[2] - 25:
+                    bot_found = True
+                    break
+            if bot_found:
+                break
+        self.assertTrue(bot_found)
+
+    def test_marker_editor_peak_lines_high_contrast_on_blue_gel(self):
+        self.win._orig = Image.new('RGB', (160, 120), (100, 145, 205))
+        self.win._after_load('blue.png')
+        self.win._analysis_stale = False
+        lane = Lane(0, 20, 70)
+        lane.peaks = [45, 85]
+        lane.peak_bounds = [(30, 60), (75, 95)]
+        self.win.lanes = [lane]
+        gel = self.win.gel
+        gel.set_lanes(self.win.lanes)
+        gel.focus_overlay = True
+        gel.show_guides = False
+        gel.selected_lane = lane
+        preset = {'name': 'Test Ladder', 'mw': [100, 50]}
+        self.win._open_marker_editor(lane, preset)
+        editor = gel.marker_editor
+        try:
+            self.app.processEvents()
+            gel.repaint()
+            rendered = gel.grab().toImage()
+            mx = round(gel._ix_to_wx(45))
+            py = round(gel._iy_to_wy(45))
+            non_anchor_rgb = max((QColor(rendered.pixel(mx, py + dy)).getRgb()[:3] for dy in (-1, 0, 1)),
+                                 key=lambda c: sum(c))
+            self.assertGreater(non_anchor_rgb[0], 210)
+            self.assertGreater(non_anchor_rgb[1], 210)
+            self.assertGreater(non_anchor_rgb[2], 210)
+
+            editor.align(0)
+            self.app.processEvents()
+            gel.repaint()
+            rendered = gel.grab().toImage()
+            anchor_rgb = max((QColor(rendered.pixel(mx, py + dy)).getRgb()[:3] for dy in (-1, 0, 1)),
+                             key=lambda c: c[0] - c[1])
+            self.assertGreater(anchor_rgb[0], 200)
+            self.assertLess(anchor_rgb[1], 140)
+            self.assertLess(anchor_rgb[2], 140)
+        finally:
+            self.win._close_marker_editor()
+
+    def test_sensitivity_is_integer_and_decimal_inputs_strip_trailing_zeros(self):
+        from PyQt5.QtWidgets import QSpinBox
+        self.assertIsInstance(self.win.sp_prom, QSpinBox)
+        self.assertEqual(self.win.sp_prom.text(), '50')
+        snapshot = self.win._current_document_snapshot()
+        snapshot['analysis_params']['band_sensitivity'] = 50.4
+        self.win._apply_document_snapshot(snapshot)
+        self.assertEqual(self.win.sp_prom.value(), 50)
+        self.assertEqual(self.win.sp_prom.text(), '50')
+
+        self.assertEqual(self.win.quant_amount.text(), '0 μg')
+        self.win.quant_amount.setValue(1.0)
+        self.assertEqual(self.win.quant_amount.text(), '1 μg')
+        self.win.bsa_concentration.setValue(2.0)
+        self.assertEqual(self.win.bsa_concentration.text(), '2')
+        self.win.bsa_concentration.setValue(0.125)
+        self.assertEqual(self.win.bsa_concentration.text(), '0.125')
+
+        self.win._analysis_stale = False
+        lane = self.win.lanes[0]
+        lane.peaks = [45, 85]
+        lane.peak_bounds = [(30, 60), (75, 95)]
+        self.win._open_marker_editor(lane, {'name': 'Test Ladder', 'mw': [70, 14.4]})
+        editor = self.win.gel.marker_editor
+        try:
+            self.assertEqual(editor.spins[0].text(), '70')
+            self.assertEqual(editor.spins[1].text(), '14.4')
+        finally:
+            self.win._close_marker_editor()
 
 
 if __name__ == '__main__':

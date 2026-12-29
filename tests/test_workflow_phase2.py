@@ -11,6 +11,7 @@ from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import numpy as np
 from PIL import Image
+from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QApplication, QPushButton
 
 from bandwagon.app import Analyzer
@@ -197,6 +198,29 @@ class WorkflowPhase2Test(unittest.TestCase):
         w.quant_sample_box.setChecked(True)
         self.app.processEvents()
         self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
+
+    def test_quant_result_card_at_top_and_review_table_shows_estimates(self):
+        w = self.win
+        w._select_ribbon_tool('quant')
+        w.resize(1000, 700); w.show()
+        self.app.processEvents()
+        self.assertLess(w.quant_result_card.y(), w.quant_review.y())
+        self.assertFalse(w.std_view.isVisible())
+        self.assertFalse(w.quant_copy_result.isEnabled())
+        self.assign_bsa(0, 2); self.assign_bsa(1, 1)
+        for lane, value in zip(w.lanes, (210., 110., 160.)):
+            lane.peak_area = np.full(len(lane.peaks), value)
+        w._compute_std()
+        self.app.processEvents()
+        self.assertTrue(w.std_view.isVisible())
+        self.assertTrue(w.quant_copy_result.isEnabled())
+        sample_row = next(r for r in range(w.quant_review.rowCount())
+                          if w.quant_review.item(r, 0).data(Qt.UserRole) is w.lanes[2])
+        self.assertIn('1.50 μg', w.quant_review.item(sample_row, 3).text())
+        w.quant_lane_combo.setCurrentIndex(2)
+        w.quant_load.setValue(5); w.quant_dilution.setValue(10)
+        w._save_quant_sample_inputs()
+        self.assertIn('3 mg/mL', w.quant_review.item(sample_row, 3).text())
 
     def test_sample_stock_result_requires_explicit_inputs(self):
         w = self.win

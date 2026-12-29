@@ -3,7 +3,7 @@ import numpy as np
 from PIL import Image
 from PyQt5.QtCore import Qt, QEvent, QPointF
 from PyQt5.QtGui import QColor, QPen, QPolygonF
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QLabel, QPushButton, QSpinBox, QComboBox, QCheckBox
+from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QSpinBox, QComboBox, QCheckBox
 from .i18n import tr
 
 
@@ -202,18 +202,27 @@ class RetouchPanel(QWidget):
         for mode in ('heal', 'clone', 'bubble', 'glare'):
             self.mode.addItem(tr('repair_'+mode), mode)
         layout.addWidget(self.mode)
+        def labeled_spin(label_key, spin, suffix=None):
+            row = QWidget()
+            hbox = QHBoxLayout(row)
+            hbox.setContentsMargins(0, 0, 0, 0)
+            hbox.setSpacing(6)
+            hbox.addWidget(QLabel(tr(label_key).strip()))
+            hbox.addWidget(spin, 1)
+            if suffix:
+                hbox.addWidget(QLabel(suffix))
+            layout.addWidget(row)
+            return row
+
         self.radius = QSpinBox()
         self.radius.setRange(1, 150)
         self.radius.setValue(12)
-        self.radius.setPrefix(tr('repair_radius'))
-        self.radius.setSuffix(' px')
-        layout.addWidget(self.radius)
+        self.radius_row = labeled_spin('repair_radius', self.radius, 'px')
         self.sensitivity = QSpinBox()
         self.sensitivity.setRange(1, 100)
-        self.sensitivity.setPrefix(tr('repair_sensitivity'))
         self.sensitivity.setValue(50)
         self.sensitivity.valueChanged.connect(self.change_mode)
-        layout.addWidget(self.sensitivity)
+        self.sensitivity_row = labeled_spin('repair_sensitivity', self.sensitivity)
         self.hint = QLabel()
         self.hint.setWordWrap(True)
         layout.addWidget(self.hint)
@@ -264,8 +273,8 @@ class RetouchPanel(QWidget):
         self.scan.setVisible(detect)
         self.apply_all.setVisible(detect)
         self.scan.setText(tr('repair_scan_glare' if mode == 'glare' else 'repair_scan'))
-        self.sensitivity.setVisible(detect)
-        self.radius.setVisible(not detect)
+        self.sensitivity_row.setVisible(detect)
+        self.radius_row.setVisible(not detect)
         self.win.gel.update()
 
     def before(self):

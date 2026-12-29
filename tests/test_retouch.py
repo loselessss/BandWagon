@@ -137,3 +137,44 @@ class RetouchTest(unittest.TestCase):
             w._detach_recovery()
             w._dispose_closed_window()
             self.app.processEvents()
+
+    def test_spinboxes_accept_digits_without_prefix_blocking_selection(self):
+        w = Analyzer()
+        try:
+            w._orig = Image.new('RGB', (120, 100), (150,) * 3)
+            w._after_load('test')
+            w._select_ribbon_tool('repair')
+            w.show()
+            self.app.processEvents()
+            panel = w.retouch
+            self.assertEqual(panel.radius.prefix(), '')
+            self.assertEqual(panel.radius.suffix(), '')
+            self.assertEqual(panel.sensitivity.prefix(), '')
+            self.assertEqual(panel.sensitivity.suffix(), '')
+
+            panel.mode.setCurrentIndex(panel.mode.findData('heal'))
+            self.assertTrue(panel.radius_row.isVisible())
+            self.assertFalse(panel.sensitivity_row.isVisible())
+            r_edit = panel.radius.lineEdit()
+            r_edit.setSelection(0, len(r_edit.text()))
+            QTest.keyClicks(r_edit, '24')
+            panel.radius.interpretText()
+            self.assertEqual(panel.radius.value(), 24)
+
+            panel.mode.setCurrentIndex(panel.mode.findData('glare'))
+            self.assertTrue(panel.sensitivity_row.isVisible())
+            self.assertFalse(panel.radius_row.isVisible())
+            s_edit = panel.sensitivity.lineEdit()
+            s_edit.setSelection(0, len(s_edit.text()))
+            QTest.keyClicks(s_edit, '35')
+            panel.sensitivity.interpretText()
+            self.assertEqual(panel.sensitivity.value(), 35)
+            # Partial drag selection over pure digits should still accept typing.
+            s_edit.setSelection(1, len(s_edit.text()) - 1)
+            QTest.keyClicks(s_edit, '8')
+            panel.sensitivity.interpretText()
+            self.assertEqual(panel.sensitivity.value(), 38)
+        finally:
+            w._detach_recovery()
+            w._dispose_closed_window()
+            self.app.processEvents()

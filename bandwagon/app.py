@@ -390,10 +390,9 @@ class Analyzer(RibbonMixin, StyleMixin, GeometryMixin, LanesMixin, FileIOMixin, 
         profile_layout.addWidget(self.profile_toggle)
         profile_layout.addWidget(self.profile)
         self.profile_toggle.toggled.connect(self._set_profile_expanded)
-        expanded = self._layout_settings.value('view/profile_expanded', False, type=bool)
-        self.profile_toggle.setChecked(expanded)
-        self.profile.setVisible(expanded)
-        self.profile_toggle.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
+        self.profile_toggle.setChecked(False)
+        self.profile.setVisible(False)
+        self.profile_toggle.setArrowType(Qt.RightArrow)
         lv.addWidget(self.profile_section)
         split.addWidget(left)
 
@@ -465,8 +464,6 @@ class Analyzer(RibbonMixin, StyleMixin, GeometryMixin, LanesMixin, FileIOMixin, 
     def _set_profile_expanded(self, expanded):
         self.profile.setVisible(expanded)
         self.profile_toggle.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
-        self._layout_settings.setValue('view/profile_expanded', expanded)
-        self._layout_settings.sync()
 
     def _save_panel_layout(self, *_args):
         """Remember the user's panel split across windows and app restarts."""
