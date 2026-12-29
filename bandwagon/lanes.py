@@ -129,6 +129,7 @@ class LanesMixin:
         nrow.addWidget(nlabel)
         self.sp_lane_n = QSpinBox(); self.sp_lane_n.setRange(2, 60); self.sp_lane_n.setValue(15)
         self.sp_lane_n.setStyleSheet(self._spin_css())
+        self.sp_lane_n.lineEdit().returnPressed.connect(self._on_lane_count_return)
         nrow.addWidget(self.sp_lane_n)
         h.addLayout(nrow)
         self.sp_lane_n.setToolTip(tr('lane_count_hint'))
@@ -1374,6 +1375,12 @@ class LanesMixin:
         self.gel.update()
         self.status.showMessage(tr('status_reference_lanes', n=count,
                                     width=reference.x2 - reference.x1 + 1))
+
+    def _on_lane_count_return(self):
+        # Parse freshly typed text before detecting; returnPressed fires first.
+        self.sp_lane_n.interpretText()
+        if self._gray_orig is not None:
+            self._auto_lanes()
 
     def _auto_lanes(self, *, use_marker=False):
         """배경 보정 및 행별 정규화한 신호에서 레인 경계를 자동 검출.

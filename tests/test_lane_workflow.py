@@ -326,6 +326,46 @@ class LaneWorkflowTest(unittest.TestCase):
         self.win._apply_document_snapshot({'analysis_params': {}})
         self.assertEqual(self.win.sp_lane_sensitivity.value(), 50)
 
+    def test_lane_count_enter_refreshes_auto_lanes(self):
+        from PyQt5.QtCore import Qt
+        from PyQt5.QtTest import QTest
+        image = np.full((160, 240), 230, dtype=np.uint8)
+        for x in (20, 100, 180):
+            for y in (30, 70, 110):
+                image[y:y + 5, x:x + 40] = 25
+        self.win._orig = Image.fromarray(image).convert("RGB")
+        self.win._after_load("three_bands.png")
+        self.win._select_ribbon_tool('manual_lanes')
+        self.win.sp_lane_n.setValue(2)
+        self.win._auto_lanes()
+        self.assertEqual(len(self.win.lanes), 2)
+
+        with patch.object(self.win, '_auto_lanes') as detect:
+            self.win.sp_lane_n.setValue(3)
+            self.win.sp_lane_n.clearFocus()
+            self.win.sp_lane_n.editingFinished.emit()
+            detect.assert_not_called()
+        self.assertEqual(len(self.win.lanes), 2)
+
+        self.win.show()
+        self.app.processEvents()
+        edit = self.win.sp_lane_n.lineEdit()
+        self.win.sp_lane_n.setValue(2)
+        edit.setFocus()
+        edit.selectAll()
+        QTest.keyClicks(edit, '3')
+        QTest.keyClick(edit, Qt.Key_Return)
+        self.app.processEvents()
+        self.assertEqual(self.win.sp_lane_n.value(), 3)
+        self.assertEqual(len(self.win.lanes), 3)
+
+        edit.selectAll()
+        QTest.keyClicks(edit, '2')
+        QTest.keyClick(edit, Qt.Key_Enter)
+        self.app.processEvents()
+        self.assertEqual(self.win.sp_lane_n.value(), 2)
+        self.assertEqual(len(self.win.lanes), 2)
+
     def test_marker_selection_does_not_override_independent_auto_widths(self):
         image = np.full((160, 160), 230, dtype=np.uint8)
         for y in (30, 70, 110):
